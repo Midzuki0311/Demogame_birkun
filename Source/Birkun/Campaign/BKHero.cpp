@@ -223,12 +223,12 @@ void ABKHero::ShowHeld()
 	FString Path;
 	if (const FBKGun* Gun = GetGun())
 	{
-		Path = FString(TEXT("/Game/Birkun/Weapons/")) + Gun->Model;
+		Path = Gun->Path();
 		Spark->SetRelativeLocation(Gun->Muzzle + FVector(0, 6, 0));
 	}
 	else if (Held == 2 && Grenades > 0)
 	{
-		Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Grenade");
+		Path = TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67");
 	}
 	else if (Held == 3 && Medkits > 0)
 	{
@@ -824,6 +824,9 @@ void ABKHero::SetFly(bool bOn)
 		GetCharacterMovement()->SetMovementMode(MOVE_Falling);
 		FallSpeed = 0.0f;
 		GetFirstPersonMesh()->SetVisibility(true, true);
+		Spark->SetVisibility(false);
+		SparkLight->SetVisibility(false);
+		Torch->SetVisibility(false);
 		ShowHeld();
 		Tell(TEXT("Ноклип выключен"));
 	}
@@ -1197,7 +1200,8 @@ void ABKHero::Hands(float DT)
 		const float Slope = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Line.Z), static_cast<float>(Line.Y)));
 		const FQuat Level(FVector(1, 0, 0), FMath::DegreesToRadians(-Slope));
 		const FVector Rear = Level.RotateVector(Gun->RearSight);
-		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 13.0f : 26.0f) - Rear.Y), 0.0f, -Rear.Z);
+		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 17.0f : FMath::Max(26.0f, static_cast<float>(Rear.Y) + 13.0f)) - Rear.Y), 0.0f, -Rear.Z);
+		At.Z -= bPistol ? 0.0f : (Gun->Muzzle.Z - 2.2f) * 0.75f;	// a barrel high above the grip
 		At = FMath::Lerp(At, Aim, AimAlpha);
 		Pitch = FMath::Lerp(Pitch, -Slope, AimAlpha);
 		Yaw = FMath::Lerp(Yaw, 0.0f, AimAlpha);

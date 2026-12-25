@@ -1,4 +1,4 @@
-// Bir kun: menu, prologue, notes of the doctor, ending and settings
+﻿// Bir kun: menu, prologue, notes of the doctor, ending and settings
 
 #include "BKCampaign.h"
 
@@ -12,6 +12,8 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
@@ -352,12 +354,7 @@ float ABKHUD::Block(const FString& InText, float X, float Y, float Width, int32 
 float ABKHUD::WidthOf(const FString& InText, int32 Size)
 {
 	Text(FString(), -100.0f, -100.0f, Size, FLinearColor::Transparent);	// loads the font
-	float TextW = 0.0f, TextH = 0.0f;
-	if (Font)
-	{
-		GetTextSize(InText, TextW, TextH, Font, Canvas->SizeY / 1080.0f * Size * 1.45f / FMath::Max(1.0f, Font->GetMaxCharHeight()));
-	}
-	return TextW;
+	return Font ? FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(InText, FontOf(Size, false)).X : 0.0f;
 }
 
 int32 ABKHUD::Menu(ABKDirector* Director, const TArray<FString>& Items, float X, float Y, float Step, int32 Size, int32 Skip)

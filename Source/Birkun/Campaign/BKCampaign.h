@@ -8,6 +8,7 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/SaveGame.h"
 #include "BKGuns.h"
+#include "Fonts/SlateFontInfo.h"
 #include "ShooterCharacter.h"
 #include "BKCampaign.generated.h"
 
@@ -609,6 +610,8 @@ protected:
 	void Text(const FString& InText, float X, float Y, int32 Size, const FLinearColor& Color, bool bCenter = false, bool bBold = true);
 	UPROPERTY()
 	UFont* Font = nullptr;
+
+	FSlateFontInfo FontOf(int32 Size, bool bBold) const;
 
 	void Bar(float X, float Y, float W, float H, float Percent, const FLinearColor& Color);
 	float Block(const FString& InText, float X, float Y, float Width, int32 Size, const FLinearColor& Color, bool bCenter);

@@ -23,11 +23,11 @@ const FBKGun& FBKGun::Get(int32 Id)
 	using V = FVector;
 	//                      name                          model                                  sound      slot mag res  rate   auto  pel dmg  hip   aim   kick  rel  zoom prc guard            rear            front           muzzle          magazine
 	static const FBKGun All[Num] = {
-		{ TEXT("Пистолет"),          TEXT("SM_WPN_Pistol"),   TEXT("Pistol"),  1, 15, -1,  0.13f, false, 1, 26.0f, 1.3f, 0.35f, 0.55f, 1.5f, 62.0f, 1, V(0, 6, 1),    V(0, -2.5, 10.2), V(0, 16.0, 10.2), V(0, 18, 8.2), V(0, -1.5, -5) },
-		{ TEXT("Пистолет-пулемёт"),  TEXT("SM_WPN_Smg"),      TEXT("Smg"),     0, 40, 400, 0.072f, true, 1, 21.0f, 2.2f, 0.7f, 0.30f, 1.9f, 60.0f, 1, V(0, 20, -1.2), V(0, 2, 8.6),   V(0, 31, 8.6),   V(0, 37, 3.4), V(0, 11, -14) },
-		{ TEXT("Автомат"),           TEXT("SM_WPN_Carbine"),  TEXT("Carbine"), 0, 30, 270, 0.1f, true, 1, 36.0f, 1.9f, 0.4f, 0.55f, 2.3f, 52.0f, 2, V(0, 27, -2.0), V(0, 14.5, 7.3), V(0, 53.3, 8.4), V(0, 65, 2.2), V(0, 9, -14) },
+		{ TEXT("Пистолет"),          TEXT("SM_WPN_Pistol"),   TEXT("Pistol"),  1, 15, -1,  0.13f, false, 1, 26.0f, 1.3f, 0.35f, 0.55f, 1.5f, 62.0f, 1, V(0, 5.5, 1),  V(0, -1.6, 9.65), V(0, 17.3, 9.8), V(0, 18.6, 8.1), V(0, -1.5, -5) },
+		{ TEXT("Пистолет-пулемёт"),  TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/SMG11/SM_SMG11_Y"),      TEXT("Smg"),     0, 40, 400, 0.072f, true, 1, 21.0f, 2.2f, 0.7f, 0.30f, 1.9f, 60.0f, 1, V(0, 9.5, 1.2), V(0, -2.6, 12.0), V(0, 14.0, 11.7), V(0, 20, 8.0), V(0, 0, -12) },
+		{ TEXT("Автомат"),           TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/Ka47/SM_KA47"),  TEXT("Carbine"), 0, 30, 270, 0.1f, true, 1, 36.0f, 1.9f, 0.4f, 0.55f, 2.3f, 52.0f, 2, V(0, 31, 4.8),  V(0, 22.0, 13.3), V(0, 59.0, 13.6), V(0, 62.5, 7.8), V(0, 20, -5) },
 		{ TEXT("Дробовик"),          TEXT("SM_WPN_Shotgun"),  TEXT("Shotgun"), 0, 8, 64, 0.62f, false, 9, 17.0f, 4.2f, 3.0f, 2.0f, 2.6f, 60.0f, 2, V(0, 33, -1.0), V(0, 8, 6.2),   V(0, 60, 6.6),   V(0, 62, 4.0), V(0, 10, -3) },
-		{ TEXT("Винтовка"),          TEXT("SM_WPN_Rifle"),    TEXT("Rifle"),   0, 10, 120, 0.42f, false, 1, 110.0f, 2.6f, 0.05f, 1.9f, 2.7f, 26.0f, 4, V(0, 28, -1.6), V(0, -2, 10.2), V(0, 26, 10.2), V(0, 74, 2.6), V(0, 8, -9) },
+		{ TEXT("Винтовка"),          TEXT("SM_WPN_Rifle"),    TEXT("Rifle"),   0, 10, 120, 0.42f, false, 1, 110.0f, 2.6f, 0.05f, 1.9f, 2.7f, 26.0f, 4, V(0, 29, 1.6), V(0, 8.3, 8.0), V(0, 17.6, 8.0), V(0, 88, 5.7), V(0, 13, -5) },
 		{ TEXT("Гранатомёт"),        TEXT("SM_WPN_Launcher"), TEXT("Launcher"), 0, 1, 14, 0.9f, false, 1, 0.0f, 1.5f, 0.5f, 3.0f, 2.4f, 58.0f, 1, V(0, 13, -2.4), V(0, 11, 7.0),  V(0, 30.6, 7.7), V(0, 33, 2.2), V(0, 4, 0) },
 	};
 	// everything but the pistol was measured from the top of its grip, the meshes start in the middle of the palm
@@ -404,10 +404,10 @@ void ABKPickup::Show()
 	FString Path;
 	switch (Item)
 	{
-	case EBKItem::Grenade: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Grenade"); break;
+	case EBKItem::Grenade: Path = TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67"); break;
 	case EBKItem::Medkit: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit"); break;
 	case EBKItem::Ammo: Path = TEXT("/Game/Birkun/Props/Mesh/SM_PH_AmmoBox"); break;
-	default: Path = FString(TEXT("/Game/Birkun/Weapons/")) + FBKGun::Get(static_cast<int32>(Item)).Model; break;
+	default: Path = FBKGun::Get(static_cast<int32>(Item)).Path(); break;
 	}
 	if (UStaticMesh* Mesh = BKAsset::Mesh(Path))
 	{
@@ -433,7 +433,7 @@ void ABKPickup::BeginPlay()
 		// a thing of the level: it drops from a hand height and lies the way it falls
 		const bool bLong = static_cast<int32>(Item) < FBKGun::Num;
 		Home = GetActorTransform();
-		const FRotator Turn(FMath::FRandRange(-6.0f, 6.0f), GetActorRotation().Yaw, bLong ? (FMath::RandBool() ? 82.0f : -82.0f) : FMath::FRandRange(-5.0f, 5.0f));
+		const FRotator Turn(bLong ? (FMath::RandBool() ? 84.0f : -84.0f) : FMath::FRandRange(-5.0f, 5.0f), GetActorRotation().Yaw, FMath::FRandRange(-6.0f, 6.0f));
 		SetActorLocationAndRotation(GetActorLocation() + FVector(0, 0, 14.0f), Turn, false, nullptr, ETeleportType::TeleportPhysics);
 		Box->SetSimulatePhysics(true);
 		GetWorldTimerManager().SetTimer(Rest, this, &ABKPickup::Settle, FMath::FRandRange(3.0f, 4.0f), false);
@@ -492,7 +492,7 @@ ABKGrenade::ABKGrenade()
 
 void ABKGrenade::Launch(const FVector& Velocity, bool bInContact)
 {
-	Model->SetStaticMesh(BKAsset::Mesh(TEXT("/Game/Birkun/Weapons/SM_WPN_Grenade")));
+	Model->SetStaticMesh(BKAsset::Mesh(TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67")));
 	Speed = Velocity;
 	bContact = bInContact;
 	Fuse = bContact ? 6.0f : 2.4f;
@@ -579,4 +579,93 @@ void ABKGrenade::Explode(UWorld* World, const FVector& At, AActor* Causer, float
 			Hero->Shake(FMath::GetMappedRangeValueClamped(FVector2D(300.0, 2600.0), FVector2D(9.0, 0.0), FVector::Dist(Hero->GetActorLocation(), At)));
 		}
 	}
+}
+
+// ---------------------------------------------------------------- Fire
+
+ABKFire::ABKFire()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickInterval = 0.0f;
+	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	for (int32 i = 0; i < 3; ++i)
+	{
+		UStaticMeshComponent* Flame = CreateDefaultSubobject<UStaticMeshComponent>(*FString::Printf(TEXT("Flame%d"), i));
+		Flame->SetupAttachment(RootComponent);
+		Flame->SetUsingAbsoluteRotation(true);
+		Flame->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Flame->SetCastShadow(false);
+		Flames.Add(Flame);
+	}
+	Smoke = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Smoke"));
+	Smoke->SetupAttachment(RootComponent);
+	Smoke->SetUsingAbsoluteRotation(true);
+	Smoke->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Smoke->SetCastShadow(false);
+	Light = CreateDefaultSubobject<UPointLightComponent>(TEXT("Light"));
+	Light->SetupAttachment(RootComponent);
+	Light->SetLightColor(FLinearColor(1.0f, 0.42f, 0.12f));
+	Light->SetCastShadows(false);
+	Light->SetSourceRadius(40.0f);
+}
+
+void ABKFire::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	Seed = FMath::Frac(FMath::Abs(static_cast<float>(GetActorLocation().X * 0.0137 + GetActorLocation().Y * 0.0071))) * 10.0f;
+	UStaticMesh* Card = BKAsset::Mesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	UMaterialInterface* Hot = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Birkun/Fx/M_FX_Flame.M_FX_Flame"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UMaterialInterface* Grey = LoadObject<UMaterialInterface>(nullptr, bOnlySmoke ? TEXT("/Game/Birkun/Fx/MI_FX_FarSmoke.MI_FX_FarSmoke") : TEXT("/Game/Birkun/Fx/M_FX_Column.M_FX_Column"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	for (int32 i = 0; i < Flames.Num(); ++i)
+	{
+		const float Tall = (i == 0 ? 2.4f : 1.5f) * Size;
+		Flames[i]->SetStaticMesh(Card);
+		Flames[i]->SetMaterial(0, Hot);
+		Flames[i]->SetRelativeLocation(FVector((i == 1 ? 95.0f : i == 2 ? -80.0f : 0.0f) * Size, (i == 1 ? 35.0f : i == 2 ? -40.0f : 0.0f) * Size, Tall * 42.0f));
+		Flames[i]->SetRelativeScale3D(FVector(Tall * 0.72f, Tall, 1.0f));
+		Flames[i]->SetVisibility(!bOnlySmoke);
+		Flames[i]->SetCullDistance(16000.0f);
+	}
+	const float Wide = bOnlySmoke ? 60.0f * Size : 7.0f * Size, High = bOnlySmoke ? 210.0f * Size : 21.0f * Size;
+	Smoke->SetStaticMesh(Card);
+	Smoke->SetMaterial(0, Grey);
+	Smoke->SetRelativeLocation(FVector(0, 0, High * 50.0f + (bOnlySmoke ? -200.0f : 60.0f * Size)));
+	Smoke->SetRelativeScale3D(FVector(Wide, High, 1.0f));
+	Light->SetVisibility(!bOnlySmoke);
+	Light->SetRelativeLocation(FVector(0, 0, 130.0f * Size));
+	Light->SetAttenuationRadius(1300.0f * Size);
+	Light->SetIntensity(9000.0f * Size);
+	Light->MaxDrawDistance = 9000.0f;
+	Light->MaxDistanceFadeRange = 1500.0f;
+}
+
+void ABKFire::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+	if (!Camera)
+	{
+		return;
+	}
+	// cards stand upright and turn to the eyes
+	const FVector Eye = Camera->GetCameraLocation();
+	auto Face = [&Eye](UStaticMeshComponent* Card)
+	{
+		const FVector Way = (Eye - Card->GetComponentLocation()).GetSafeNormal2D();
+		if (!Way.IsNearlyZero())
+		{
+			Card->SetWorldRotation(FRotationMatrix::MakeFromZY(Way, FVector(0, 0, -1)).Rotator());
+		}
+	};
+	Face(Smoke);
+	if (bOnlySmoke || FVector::DistSquared(Eye, GetActorLocation()) > FMath::Square(16000.0))
+	{
+		return;
+	}
+	for (UStaticMeshComponent* It : Flames)
+	{
+		Face(It);
+	}
+	const float T = static_cast<float>(FMath::Fmod(GetWorld()->GetTimeSeconds(), 1000.0)) + Seed * 7.0f;
+	Light->SetIntensity(9000.0f * Size * (0.75f + 0.35f * FMath::PerlinNoise1D(T * 7.0f) + 0.2f * FMath::PerlinNoise1D(T * 17.0f)));
 }

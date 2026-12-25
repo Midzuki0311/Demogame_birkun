@@ -26,6 +26,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
@@ -623,7 +625,7 @@ void ABKFriend::Setup(EBKFriend InWho)
 	GunId = static_cast<int32>(Arms[static_cast<int32>(Who) % 4]);
 	const FBKGun& Spec = FBKGun::Get(GunId);
 	Mag = Spec.Mag;
-	Gun->SetStaticMesh(BKAsset::Mesh(FString(TEXT("/Game/Birkun/Weapons/")) + Spec.Model));
+	Gun->SetStaticMesh(BKAsset::Mesh(Spec.Path()));
 	Flash->SetRelativeLocation(Spec.Muzzle + FVector(0, 12, 0));
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
@@ -1635,15 +1637,22 @@ void ABKHUD::Text(const FString& InText, float X, float Y, int32 Size, const FLi
 	{
 		return;
 	}
-	const float Scale = Canvas->SizeY / 1080.0f * Size * (bBold ? 1.55f : 1.45f) / FMath::Max(1.0f, Font->GetMaxCharHeight());
-	float TextW = 0.0f, TextH = 0.0f;
-	GetTextSize(InText, TextW, TextH, Font, Scale);
-	const float Left = bCenter ? X - TextW * 0.5f : X;
+	const FSlateFontInfo Info = FontOf(Size, bBold);
+	const float TextW = FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(InText, Info).X;
+	FCanvasTextItem Item(FVector2D(bCenter ? X - TextW * 0.5f : X, Y), FText::FromString(InText), Font, Color);
+	Item.SlateFontInfo = Info;
+	Item.BlendMode = SE_BLEND_Translucent;
 	if (!bInk)
 	{
-		DrawText(InText, FLinearColor(0.0f, 0.0f, 0.0f, 0.75f * Color.A), Left + 1.5f, Y + 1.5f, Font, Scale);
+		Item.EnableShadow(FLinearColor(0.0f, 0.0f, 0.0f, 0.75f * Color.A), FVector2D(1.5f, 1.5f));
 	}
-	DrawText(InText, Color, Left, Y, Font, Scale);
+	Canvas->DrawItem(Item);
+}
+
+/** The real size of the letters, so that they stay sharp */
+FSlateFontInfo ABKHUD::FontOf(int32 Size, bool bBold) const
+{
+	return FSlateFontInfo(Font, FMath::Max(6.0f, Canvas->SizeY / 1080.0f * Size * (bBold ? 0.98f : 0.94f)), bBold ? FName("Bold") : FName("Regular"));
 }
 
 void ABKHUD::Bar(float X, float Y, float W, float H, float Percent, const FLinearColor& Color)

@@ -55,6 +55,7 @@ struct FBKGun
 	FVector Magazine;
 
 	bool IsPistol() const { return Slot == 1; }
+	FString Path() const { return Model[0] == TEXT('/') ? FString(Model) : FString(TEXT("/Game/Birkun/Weapons/")) + Model; }
 	static const FBKGun& Get(int32 Id);
 	static constexpr int32 Num = 6;
 };
@@ -207,4 +208,39 @@ protected:
 	float Fuse = 2.4f;
 	bool bContact = false;
 	double NextBeep = 0.0;
+};
+
+/** Fire with smoke and a trembling light */
+UCLASS()
+class BIRKUN_API ABKFire : public AActor
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKFire();
+
+	/** 1 is a burning car */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Fire")
+	float Size = 1.0f;
+
+	/** Only the smoke column far away */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Fire")
+	bool bOnlySmoke = false;
+
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void OnConstruction(const FTransform& Transform) override;
+
+protected:
+
+	UPROPERTY(VisibleAnywhere, Category="Fire")
+	TArray<UStaticMeshComponent*> Flames;
+
+	UPROPERTY(VisibleAnywhere, Category="Fire")
+	UStaticMeshComponent* Smoke;
+
+	UPROPERTY(VisibleAnywhere, Category="Fire")
+	UPointLightComponent* Light;
+
+	float Seed = 0.0f;
 };

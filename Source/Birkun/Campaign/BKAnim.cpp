@@ -1,4 +1,4 @@
-// Bir kun: own animation
+﻿// Bir kun: own animation
 
 #include "BKAnim.h"
 
@@ -13,6 +13,10 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "TwoBoneIK.h"
+
+static TAutoConsoleVariable<float> CVarBendA(TEXT("bk.BendA"), 34.0f, TEXT("Fingers of the left hand"));
+static TAutoConsoleVariable<float> CVarBendB(TEXT("bk.BendB"), 46.0f, TEXT("Fingers of the left hand"));
+static TAutoConsoleVariable<float> CVarBendC(TEXT("bk.BendC"), 28.0f, TEXT("Fingers of the left hand"));
 
 namespace BKRig
 {
@@ -87,6 +91,31 @@ namespace BKRig
 			Set(A, TA);
 			Set(B, TB);
 			Set(C, TC);
+		}
+
+		/** Bends the fingers of the left hand around a thing. Angles are for the three joints */
+		void Wrap(const float (&Angles)[3], float Amount)
+		{
+			static const FName Fingers[4][3] = {
+				{ TEXT("index_01_l"), TEXT("index_02_l"), TEXT("index_03_l") }, { TEXT("middle_01_l"), TEXT("middle_02_l"), TEXT("middle_03_l") },
+				{ TEXT("ring_01_l"), TEXT("ring_02_l"), TEXT("ring_03_l") }, { TEXT("pinky_01_l"), TEXT("pinky_02_l"), TEXT("pinky_03_l") } };
+			static const FName Thumb[3] = { TEXT("thumb_01_l"), TEXT("thumb_02_l"), TEXT("thumb_03_l") };
+			const FVector Across = (At(Fingers[3][0]) - At(Fingers[0][0])).GetSafeNormal();
+			if (Across.IsNearlyZero() || Amount < 0.01f)
+			{
+				return;
+			}
+			for (int32 i = 0; i < 4; ++i)
+			{
+				for (int32 k = 0; k < 3; ++k)
+				{
+					Turn(Fingers[i][k], Across, -Angles[k] * Amount * (1.0f + 0.07f * i));
+				}
+			}
+			const FVector Along = (At(Fingers[1][0]) - At(TEXT("hand_l"))).GetSafeNormal();
+			Turn(Thumb[0], Along, -14.0f * Amount);
+			Turn(Thumb[1], Across, -12.0f * Amount);
+			Turn(Thumb[2], Across, -22.0f * Amount);
 		}
 
 		FVector At(const FName& Name) const
@@ -275,6 +304,8 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 			const FTransform Goal = F.Left * (UBKAnim::Grip() * R.CS[Hand]);
 			const FQuat Turned = Goal.GetRotation();
 			R.Limb(ArmL[0], ArmL[1], ArmL[2], Goal.GetLocation(), R.At(ArmL[1]) + FVector(14, 0, -30), Left, &Turned);
+			const float Bend[3] = { 30.0f, 42.0f, 25.0f };
+			R.Wrap(Bend, Left);
 		}
 	}
 
@@ -323,6 +354,8 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		const FQuat QR = Right.GetRotation(), QL = Left.GetRotation();
 		R.Limb(ArmR[0], ArmR[1], ArmR[2], Right.GetLocation(), FVector(-42.0f, 4.0f, 108.0f), 1.0f, &QR);
 		R.Limb(ArmL[0], ArmL[1], ArmL[2], Left.GetLocation(), FVector(38.0f, 14.0f, 108.0f), F.LeftAlpha, &QL);
+		const float Bend[3] = { CVarBendA.GetValueOnAnyThread(), CVarBendB.GetValueOnAnyThread(), CVarBendC.GetValueOnAnyThread() };
+		R.Wrap(Bend, F.LeftAlpha);
 	}
 
 	void Seat(BKRig::FRig& R)
