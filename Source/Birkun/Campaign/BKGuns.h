@@ -1,0 +1,210 @@
+﻿// Bir kun: guns, things to pick up, effects
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "BKGuns.generated.h"
+
+class ABKHero;
+class UBoxComponent;
+class UMaterialInstanceDynamic;
+class UPointLightComponent;
+class USoundBase;
+class UStaticMesh;
+class UStaticMeshComponent;
+
+/** What can lie on the ground */
+UENUM(BlueprintType, meta=(ScriptName="BKItemKind"))
+enum class EBKItem : uint8
+{
+	Pistol,
+	Smg,
+	Carbine,
+	Shotgun,
+	Rifle,
+	Launcher,
+	Grenade,
+	Medkit,
+	Ammo
+};
+
+/** Numbers of one gun. Lengths are in centimetres along the model: Y is forward, Z is up */
+struct FBKGun
+{
+	const TCHAR* Name;
+	const TCHAR* Model;
+	const TCHAR* Sound;
+	int32 Slot;
+	int32 Mag;
+	int32 Reserve;			// -1 never ends
+	float Rate;				// seconds between shots
+	bool bAuto;
+	int32 Pellets;
+	float Damage;
+	float Spread;			// degrees from the hip
+	float AimSpread;
+	float Kick;				// degrees of the view
+	float Reload;
+	float Zoom;				// field of view while aiming
+	int32 Pierce;			// how many bodies one bullet passes
+	FVector Guard;			// middle of the handguard
+	FVector RearSight;
+	FVector FrontSight;
+	FVector Muzzle;
+	FVector Magazine;
+
+	bool IsPistol() const { return Slot == 1; }
+	static const FBKGun& Get(int32 Id);
+	static constexpr int32 Num = 6;
+};
+
+namespace BKAsset
+{
+	UStaticMesh* Mesh(const FString& Path);
+	USoundBase* Sound(const TCHAR* Name);
+	void Play(const UObject* World, const TCHAR* Name, const FVector& At, float Volume = 1.0f, float Pitch = 1.0f, float Range = 4000.0f);
+	void Play2D(const UObject* World, const TCHAR* Name, float Volume = 1.0f, float Pitch = 1.0f);
+}
+
+/** Smoke, dust, blood, sparks, tracers and shells: one actor with a pool of simple sprites */
+UCLASS()
+class BIRKUN_API ABKFx : public AActor
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKFx();
+
+	static ABKFx* Get(const UObject* WorldContext);
+
+	void Puff(const FVector& At, const FLinearColor& Color, float Size, float Grow, float Life, const FVector& Velocity = FVector::ZeroVector, float Glow = 0.0f, float Gravity = 0.0f);
+	void Impact(const FVector& At, const FVector& Normal, bool bBlood);
+	void Tracer(const FVector& From, const FVector& To);
+	void Shell(const FVector& At, const FVector& Velocity);
+	void Blast(const FVector& At);
+
+	/** Blood on the ground that spreads slowly, or splashes on a wall */
+	static void Pool(UWorld* World, const FVector& At, float Size, float Life);
+	static void Splash(UWorld* World, const FVector& From, const FVector& Way, const AActor* Ignore);
+
+	virtual void Tick(float DeltaSeconds) override;
+
+protected:
+
+	struct FBit
+	{
+		FVector Velocity = FVector::ZeroVector;
+		float Age = 1.0f;
+		float Life = 0.0f;
+		float Size = 1.0f;
+		float Grow = 0.0f;
+		float Gravity = 0.0f;
+		float Alpha = 1.0f;
+		float Roll = 0.0f;
+		int32 Kind = 0;		// 0 sprite, 1 tracer, 2 shell
+	};
+
+	int32 Take(int32 Kind);
+
+	UPROPERTY()
+	TArray<UStaticMeshComponent*> Parts;
+
+	UPROPERTY()
+	TArray<UMaterialInstanceDynamic*> Paints;
+
+	UPROPERTY()
+	UPointLightComponent* Flash;
+
+	TArray<FBit> Bits;
+	int32 Next[3] = { 0, 0, 0 };
+	float FlashLeft = 0.0f;
+};
+
+/** Anything the hero can use with E */
+UCLASS(abstract)
+class BIRKUN_API ABKUse : public AActor
+{
+	GENERATED_BODY()
+
+public:
+
+	virtual FString GetPrompt(const ABKHero* Hero) const { return FString(); }
+	virtual void Use(ABKHero* Hero) {}
+	virtual FVector GetUsePoint() const { return GetActorLocation(); }
+	virtual float GetUseRange() const { return 190.0f; }
+	virtual bool CanUse(const ABKHero* Hero) const { return true; }
+};
+
+/** A gun or supplies on the ground */
+UCLASS()
+class BIRKUN_API ABKPickup : public ABKUse
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKPickup();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Pickup")
+	EBKItem Item = EBKItem::Smg;
+
+	/** Bullets left in a dropped gun. -1 means full */
+	int32 Mag = -1;
+	int32 Reserve = -1;
+
+	/** Falls to the ground as a real thing */
+	void Throw(const FVector& Velocity);
+
+	virtual FString GetPrompt(const ABKHero* Hero) const override;
+	virtual void Use(ABKHero* Hero) override;
+	virtual bool CanUse(const ABKHero* Hero) const override { return bReady; }
+
+	static const TCHAR* ItemName(EBKItem Item);
+
+protected:
+
+	virtual void BeginPlay() override;
+	virtual void OnConstruction(const FTransform& Transform) override;
+	void Show();
+	void Settle();
+	FTransform Home;
+	FTimerHandle Rest;
+
+	UPROPERTY(VisibleAnywhere, Category="Pickup")
+	UBoxComponent* Box;
+
+	UPROPERTY(VisibleAnywhere, Category="Pickup")
+	UStaticMeshComponent* Model;
+
+	bool bReady = true;
+};
+
+/** A thrown grenade */
+UCLASS()
+class BIRKUN_API ABKGrenade : public AActor
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKGrenade();
+
+	/** Explodes on contact when shot from the launcher */
+	void Launch(const FVector& Velocity, bool bInContact);
+
+	virtual void Tick(float DeltaSeconds) override;
+
+	static void Explode(UWorld* World, const FVector& At, AActor* Causer, float Radius, float Damage);
+
+protected:
+
+	UPROPERTY(VisibleAnywhere, Category="Grenade")
+	UStaticMeshComponent* Model;
+
+	FVector Speed = FVector::ZeroVector;
+	float Fuse = 2.4f;
+	bool bContact = false;
+	double NextBeep = 0.0;
+};
