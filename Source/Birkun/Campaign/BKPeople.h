@@ -1,4 +1,4 @@
-// Bir kun: people put together from scanned heads, hands and clothes
+﻿// Bir kun: people put together from scanned heads, hands and clothes
 
 #pragma once
 
@@ -30,6 +30,9 @@ struct FBKLook
 	bool bDead = false;
 	float Seed = 0.5f;
 
+	/** 0 Mirfayz, 1..4 friends */
+	static FBKLook Friend(int32 Who);
+	static float Tall(int32 Who);
 	static FBKLook Random(FRandomStream& Dice, bool bInfected);
 };
 

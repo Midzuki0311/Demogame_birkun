@@ -1,59 +1,46 @@
 {
-	"FileVersion": 3,
-	"EngineAssociation": "5.8",
-	"Category": "",
-	"Description": "",
-	"Modules": [
-		{
-			"Name": "Birkun",
-			"Type": "Runtime",
-			"LoadingPhase": "Default",
-			"AdditionalDependencies": [
-				"Engine",
-				"AIModule",
-				"UMG"
-			]
-		}
-	],
-	"Plugins": [
-		{
-			"Name": "ModelingToolsEditorMode",
-			"Enabled": true,
-			"TargetAllowList": [
-				"Editor"
-			]
-		},
-		{
-			"Name": "StateTree",
-			"Enabled": true
-		},
-		{
-			"Name": "GameplayStateTree",
-			"Enabled": true
-		},
-		{
-			"Name": "MovieRenderPipeline",
-			"Enabled": true
-		},
-		{
-			"Name": "MoviePipelineMaskRenderPass",
-			"Enabled": true
-		},
-		{
-			"Name": "ProceduralVegetationEditor",
-			"Enabled": true
-		},
-		{
-			"Name": "DynamicWind",
-			"Enabled": true
-		},
-		{
-			"Name": "MetaHumanCharacter",
-			"Enabled": true
-		},
-		{
-			"Name": "AndroidFileServer",
-			"Enabled": false
-		}
-	]
+ "FileVersion": 3,
+ "EngineAssociation": "5.8",
+ "Category": "",
+ "Description": "Bir kun",
+ "Modules": [
+  {
+   "Name": "Birkun",
+   "Type": "Runtime",
+   "LoadingPhase": "Default",
+   "AdditionalDependencies": [
+    "Engine",
+    "AIModule"
+   ]
+  }
+ ],
+ "Plugins": [
+  {
+   "Name": "ModelingToolsEditorMode",
+   "Enabled": true,
+   "TargetAllowList": [
+    "Editor"
+   ]
+  },
+  {
+   "Name": "MetaHumanCharacter",
+   "Enabled": true
+  },
+  {
+   "Name": "AndroidFileServer",
+   "Enabled": false
+  },
+  {
+   "Name": "OnlineSubsystemUtils",
+   "Enabled": true
+  },
+  {
+   "Name": "DLSS",
+   "Enabled": true,
+   "Optional": true,
+   "PlatformAllowList": [
+    "Win64"
+   ]
+  }
+ ]
 }

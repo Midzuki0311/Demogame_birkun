@@ -1,4 +1,4 @@
-// Bir kun: own animation. Walk and run clips are mixed by speed, both hands are put on the gun, the dead move in their own way
+﻿// Bir kun: own animation. Walk and run clips are mixed by speed, both hands are put on the gun, the dead move in their own way
 
 #pragma once
 

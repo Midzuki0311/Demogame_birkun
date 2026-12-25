@@ -1,4 +1,4 @@
-// Bir kun: people put together from scanned heads, hands and clothes
+﻿// Bir kun: people put together from scanned heads, hands and clothes
 
 #include "BKPeople.h"
 
@@ -408,6 +408,66 @@ namespace BKPeople
 			Thing->SetRelativeTransform(UBKAnim::Grip());
 		}
 	}
+}
+
+float FBKLook::Tall(int32 Who)
+{
+	static const float All[5] = { 1.0f, 0.96f, 1.05f, 1.0f, 1.04f };
+	return All[FMath::Clamp(Who, 0, 4)];
+}
+
+FBKLook FBKLook::Friend(int32 Who)
+{
+	FBKLook L;
+	L.Seed = Who == 0 ? 0.33f : 0.1f + 0.2f * (Who - 1);
+	L.Dark = 0.95f;
+	switch (Who)
+	{
+	case 0:
+		L.Face = 4;
+		L.Top = TEXT("buttonDown_tie_blazer");
+		L.Legs = TEXT("slacks_belt");
+		L.Jacket = L.Trousers = FLinearColor(0.012f, 0.022f, 0.065f);
+		L.Shirt = FLinearColor(0.60f, 0.61f, 0.62f);
+		break;
+	case 1:
+		L.Face = 3;
+		L.Top = TEXT("buttonOpen_blazer");
+		L.Legs = TEXT("slacks_belt");
+		L.Jacket = L.Trousers = FLinearColor(0.012f, 0.012f, 0.014f);
+		L.Shirt = FLinearColor(0.60f, 0.60f, 0.58f);
+		L.Hair = 2;
+		L.Skin = FVector2f(0.55f, 0.42f);
+		break;
+	case 2:
+		L.Face = 3;
+		L.Top = TEXT("crewneck");
+		L.Legs = TEXT("jeansLong");
+		L.Shoes = TEXT("loafers");
+		L.Shirt = FLinearColor(0.10f, 0.12f, 0.15f);
+		L.Beard = 1;
+		L.Build = 2;
+		L.Skin = FVector2f(0.55f, 0.42f);
+		break;
+	case 3:
+		L.Face = 4;
+		L.Build = 1;
+		L.Top = TEXT("buttonOpen");
+		L.Legs = TEXT("jeans_belt");
+		L.Shirt = FLinearColor(0.16f, 0.025f, 0.02f);
+		L.Beard = 2;
+		L.Skin = FVector2f(0.55f, 0.42f);
+		break;
+	default:
+		L.Face = 2;
+		L.Top = TEXT("turtleneck_blazer");
+		L.Legs = TEXT("jeansLong_belt");
+		L.Jacket = FLinearColor(0.03f, 0.075f, 0.035f);
+		L.Shirt = FLinearColor(0.02f, 0.045f, 0.022f);
+		L.Skin = FVector2f(0.55f, 0.42f);
+		break;
+	}
+	return L;
 }
 
 FBKLook FBKLook::Random(FRandomStream& Dice, bool bInfected)

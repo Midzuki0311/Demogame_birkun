@@ -1,8 +1,9 @@
-// Bir kun: walks through the game by a list of commands and takes pictures
+﻿// Bir kun: walks through the game by a list of commands and takes pictures
 
 #include "BKTest.h"
 
 #include "BKCampaign.h"
+#include "BKNet.h"
 #include "BKPeople.h"
 #include "BKRide.h"
 #include "Camera/CameraActor.h"
@@ -10,6 +11,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
 #include "HighResScreenshot.h"
@@ -64,9 +66,10 @@ void ABKTest::Tick(float DeltaSeconds)
 	}
 	if (bGod)
 	{
-		if (ABKHero* Hero = Cast<ABKHero>(UGameplayStatics::GetPlayerPawn(this, 0)))
+		// On the host this keeps everybody alive, on a client only the own hero listens
+		for (TActorIterator<ABKHero> It(GetWorld()); It; ++It)
 		{
-			Hero->Heal(1000.0f);
+			It->Heal(1000.0f);
 		}
 	}
 	while (GSteps.IsValidIndex(GStep) && FPlatformTime::Seconds() >= WaitUntil)
@@ -246,9 +249,9 @@ bool ABKTest::Do(const TArray<FString>& W)
 		ABKPickup* Thing = GetWorld()->SpawnActorDeferred<ABKPickup>(ABKPickup::StaticClass(), Hero->GetActorTransform());
 		Thing->Item = static_cast<EBKItem>(static_cast<int32>(F(1)));
 		Thing->FinishSpawning(Hero->GetActorTransform());
-		if (Hero->TakeItem(Thing))
+		if (!Thing->UseHere(Hero))
 		{
-			Thing->Destroy();
+			Thing->Use(Hero);
 		}
 		return true;
 	}
@@ -303,6 +306,45 @@ bool ABKTest::Do(const TArray<FString>& W)
 			}
 		}
 		return true;
+	}
+	if (What == TEXT("goal") && Hero && Director)
+	{
+		Hero->SetActorLocation(Director->ObjectiveLocation + FVector(F(1), F(2), 110), false, nullptr, ETeleportType::TeleportPhysics);
+		return true;
+	}
+	if (What == TEXT("host") && Director)
+	{
+		Director->Host(F(1) > 0.0f);
+		return true;
+	}
+	if (What == TEXT("join") && Director && W.Num() > 1)
+	{
+		Director->Join(W[1]);
+		return true;
+	}
+	if (What == TEXT("menu") && Director)
+	{
+		Director->ToMenu();
+		return true;
+	}
+	if (What == TEXT("state") && Director)
+	{
+		UE_LOG(LogTemp, Display, TEXT("BKState %s: mode %d screen %d heroes %d friends %d infected %d kills %d goal '%s' finale %d left %d trouble '%s' games %d"), W.IsValidIndex(1) ? *W[1] : TEXT(""), static_cast<int32>(GetNetMode()), static_cast<int32>(Director->Screen), Director->GetHeroes().Num(), Director->GetFriends().Num(), Director->GetInfected().Num(), Director->Kills, *Director->GetObjective(), Director->bFinale ? 1 : 0, Director->Countdown, *BKLan::Trouble, BKLan::Found().Num());
+		for (const ABKHero* It : Director->GetHeroes())
+		{
+			if (IsValid(It))
+			{
+				UE_LOG(LogTemp, Display, TEXT("BKState   hero %s person %d mine %d at %s hp %.2f up %d down %d dead %d item '%s' car %s seat %d away %d mode %d"), *It->GetNick(), It->GetPerson(), It->IsLocallyControlled() ? 1 : 0, *It->GetActorLocation().ToCompactString(), It->GetHPPercent(), It->IsUp(), It->IsDown(), It->IsDead(), *It->GetHeldName(), It->GetCar() ? *It->GetCar()->GetName() : TEXT("-"), It->GetSeat(), It->IsBusy(), static_cast<int32>(It->GetCharacterMovement()->MovementMode));
+			}
+		}
+		for (const ABKFriend* It : Director->GetFriends())
+		{
+			if (IsValid(It))
+			{
+				UE_LOG(LogTemp, Display, TEXT("BKState   friend %s at %s hp %.2f down %d rides %d"), *It->GetFriendName(), *It->GetActorLocation().ToCompactString(), It->GetHPPercent(), It->IsDown(), It->IsRiding());
+			}
+		}
+		return false;
 	}
 	UE_LOG(LogTemp, Warning, TEXT("BKTest: unknown command %s"), *What);
 	return false;

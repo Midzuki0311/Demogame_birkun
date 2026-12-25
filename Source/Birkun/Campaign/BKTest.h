@@ -1,4 +1,4 @@
-// Bir kun: walks through the game by a list of commands and takes pictures. Works only with -bktest=file
+﻿// Bir kun: walks through the game by a list of commands and takes pictures. Works only with -bktest=file
 
 #pragma once
 

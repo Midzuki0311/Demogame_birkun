@@ -1,11 +1,14 @@
-// Bir kun: menu, prologue, notes of the doctor, ending and settings
+﻿// Bir kun: menu, prologue, notes of the doctor, ending and settings
 
 #include "BKCampaign.h"
 
 #include "Components/PointLightComponent.h"
 
 #include "AudioDevice.h"
+#include "BKNet.h"
 #include "BKRide.h"
+#include "HAL/PlatformApplicationMisc.h"
+#include "HAL/PlatformProcess.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/AudioComponent.h"
@@ -29,32 +32,26 @@ static TAutoConsoleVariable<int32> CVarMenu(TEXT("bk.Menu"), 1, TEXT("1: the gam
 namespace
 {
 	/** What to do after the level is loaded again */
-	enum class EStart : uint8 { Menu, New, Continue, Tour };
+	enum class EStart : uint8 { Menu, New, Continue, Tour, Net };
 	EStart GStart = EStart::Menu;
 
 	const FLinearColor Paper(0.95f, 0.95f, 0.92f), Dim(0.60f, 0.61f, 0.60f), Blood(0.78f, 0.06f, 0.04f), Warm(1.0f, 0.80f, 0.45f);
 
-	const TCHAR* const Prologue[] =
+	/** Notes of the doctor: "title | text" in the file of the story */
+	FString PageTitle(int32 Page, bool bTitle)
 	{
-		TEXT("Далеко отсюда закрыли одну лабораторию. В ту же ночь из неё исчез учёный. Вместе с ним исчезли две ампулы."),
-		TEXT("Доктор Рейн прилетел в Ташкент по чужому паспорту. Он хотел продать образец и начать жизнь заново."),
-		TEXT("Встречу назначили в кофейне Tashkent City. Доктор достал ампулу, кто-то толкнул его под локоть, и стекло треснуло. Три капли упали в чужой стакан."),
-		TEXT("Парень за соседним столиком допил свой кофе и ушёл в кино."),
-		TEXT("Через сорок минут он укусил контролёра. Через два часа город перестал отвечать на звонки."),
-		TEXT("В тот вечер мы с друзьями собрались в Сити. Просто посидеть, как всегда.")
-	};
-
-	struct FPage { const TCHAR* Title; const TCHAR* Text; };
-	const FPage Pages[] =
+		const TArray<FString>& All = BKStory::Part(TEXT("Листы"));
+		FString Title, Text;
+		if (!All.IsValidIndex(Page) || !All[Page].Split(TEXT("|"), &Title, &Text))
+		{
+			return FString();
+		}
+		return (bTitle ? Title : Text).TrimStartAndEnd();
+	}
+	int32 PageCount()
 	{
-		{ TEXT("Лист 1. Аэропорт"), TEXT("Меня зовут Виктор Рейн. Я ушёл из лаборатории ночью и унёс то, что не должно было оттуда выйти. В паспорте другое имя. В кармане две ампулы. Одна убивает, другая лечит. Главное не перепутать.") },
-		{ TEXT("Лист 2. Образец"), TEXT("Мы искали лекарство, которое не даёт клеткам умирать. Клетки и правда не умирали. Умирало всё остальное: память, речь, жалость. Оставался только голод.") },
-		{ TEXT("Лист 3. Кофейня"), TEXT("Покупатель опаздывал. Я достал ампулу, чтобы проверить пломбу. Меня толкнули под локоть. Три капли упали в чужой стакан. Парень улыбнулся мне и выпил. Я ничего не сказал.") },
-		{ TEXT("Лист 4. Сорок минут"), TEXT("Сначала жар. Потом он перестал узнавать друзей. Потом укусил. Через укус это попадает в кровь за минуту. Я стоял и считал секунды, как в лаборатории. Простите меня.") },
-		{ TEXT("Лист 5. Вода"), TEXT("Один из них упал в фонтан. Вода разошлась по всем этажам. Теперь дело не только в укусах. Пейте только из закрытых бутылок.") },
-		{ TEXT("Лист 6. Вторая ампула"), TEXT("Сыворотка работает только в первый час после укуса. Потом поздно. Я спускаюсь в метро, там тихо и холодно. Если вы читаете это, значит, я не дошёл.") }
-	};
-	constexpr int32 PageNum = UE_ARRAY_COUNT(Pages);
+		return FMath::Clamp(BKStory::Part(TEXT("Листы")).Num(), 1, 30);
+	}
 
 	const TCHAR* const Levels[4] = { TEXT("Низко"), TEXT("Средне"), TEXT("Высоко"), TEXT("Кино") };
 }
@@ -110,12 +107,13 @@ FString ABKNote::GetPrompt(const ABKHero* Hero) const
 	return TEXT("[E] Прочитать записку");
 }
 
-void ABKNote::Use(ABKHero* Hero)
+bool ABKNote::UseHere(ABKHero* Hero)
 {
 	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
-		Director->ReadNote(FMath::Clamp(Page, 0, PageNum - 1));
+		Director->ReadNote(FMath::Clamp(Page, 0, PageCount() - 1));
 	}
+	return true;
 }
 
 // ---------------------------------------------------------------- Director: screens
@@ -139,6 +137,11 @@ void ABKDirector::ApplySettings()
 		GEngine->Exec(GetWorld(), *FString::Printf(TEXT("%s %d"), Name, Rest[Q]));
 	}
 	GEngine->Exec(GetWorld(), *FString::Printf(TEXT("r.ScreenPercentage %d"), Scale[Q]));
+	// The NVIDIA plugin is optional: without it, or on another card, the engine keeps its own upscaler
+	if (IConsoleVariable* Dlss = IConsoleManager::Get().FindConsoleVariable(TEXT("r.NGX.DLSS.Enable")))
+	{
+		Dlss->Set(Save->bDlss ? 1 : 0, ECVF_SetByGameSetting);
+	}
 	if (FAudioDevice* Audio = GetWorld()->GetAudioDeviceRaw())
 	{
 		Audio->SetTransientPrimaryVolume(FMath::Clamp(Save->Volume, 0, 10) * 0.1f);
@@ -179,15 +182,23 @@ void ABKDirector::ShowCursor(bool bShow) const
 
 void ABKDirector::Open(EBKScreen New)
 {
-	const bool bFreeze = New == EBKScreen::Pause || New == EBKScreen::Note || ((New == EBKScreen::Settings || New == EBKScreen::Help) && Back == EBKScreen::Pause);
+	const bool bFreeze = !IsShared() && (New == EBKScreen::Pause || New == EBKScreen::Note || ((New == EBKScreen::Settings || New == EBKScreen::Help) && Back == EBKScreen::Pause));
 	Screen = New;
+	Typing = 0;
+	if (New != EBKScreen::Net)
+	{
+		BKLan::Stop();
+	}
 	Pick = 0;
 	Slide = 0;
 	ScreenAt = GetWorld()->GetRealTimeSeconds();
-	UGameplayStatics::SetGamePaused(this, bFreeze);
-	ShowCursor(New == EBKScreen::Main || New == EBKScreen::Pause || New == EBKScreen::Settings || New == EBKScreen::Help);
+	if (!IsShared())
+	{
+		UGameplayStatics::SetGamePaused(this, bFreeze);
+	}
+	ShowCursor(New == EBKScreen::Main || New == EBKScreen::Pause || New == EBKScreen::Settings || New == EBKScreen::Help || New == EBKScreen::Net || New == EBKScreen::Wait);
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
-	if (New == EBKScreen::Main)
+	if (New == EBKScreen::Main || New == EBKScreen::Net || New == EBKScreen::Wait)
 	{
 		if (!Eye)
 		{
@@ -224,7 +235,18 @@ void ABKDirector::Open(EBKScreen New)
 void ABKDirector::Boot()
 {
 	Save = UBKSave::Read();
+	if (Save->Nick.IsEmpty())
+	{
+		Save->Nick = BKLan::CleanName(FPlatformProcess::UserName(false));
+	}
 	ApplySettings();
+	if (GetNetMode() == NM_Client)
+	{
+		// came to a friend: the story first, everybody can skip it
+		GStart = EStart::Net;		// when the connection is lost, this screen tells why
+		Open(EBKScreen::Intro);
+		return;
+	}
 	const EStart How = CVarMenu.GetValueOnGameThread() > 0 ? GStart : EStart::Continue;
 	GStart = EStart::Menu;
 	switch (How)
@@ -233,6 +255,7 @@ void ABKDirector::Boot()
 	case EStart::New: Begin(false); break;
 	case EStart::Continue: Open(EBKScreen::None); Resume(); break;
 	case EStart::Tour: Open(EBKScreen::None); bTour = true; break;
+	case EStart::Net: Open(EBKScreen::Net); break;
 	}
 }
 
@@ -249,7 +272,52 @@ void ABKDirector::Begin(bool bSkip)
 void ABKDirector::Resume()
 {
 	NextCheckpoint = FMath::Clamp(Save->Place, 1, FMath::Max(1, Checkpoints.Num() - 1));
-	bMoveHero = NextCheckpoint > 1;
+	if (NextCheckpoint > 1 && HasAuthority())
+	{
+		for (ABKHero* It : Heroes)
+		{
+			if (IsValid(It) && It->GetPerson() >= 0)
+			{
+				It->Place(Checkpoints[NextCheckpoint - 1] + FVector(0, 0, 110), It->GetActorRotation().Yaw);
+			}
+		}
+	}
+}
+
+/** Opens the city for friends */
+void ABKDirector::Host(bool bFromShelter)
+{
+	Save->Write();
+	BKLan::Trouble.Reset();
+	GStart = bFromShelter ? EStart::Continue : EStart::New;
+	UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)), true, FString::Printf(TEXT("listen?Nick=%s"), *BKLan::CleanName(Save->Nick)));
+}
+
+void ABKDirector::Join(const FString& Address)
+{
+	const FString Clean = Address.TrimStartAndEnd();
+	if (Clean.IsEmpty())
+	{
+		BKLan::Trouble = TEXT("Напишите адрес друга");
+		return;
+	}
+	Save->Address = Clean;
+	Save->Write();
+	BKLan::Trouble.Reset();
+	Open(EBKScreen::Wait);
+	GStart = EStart::Net;		// when it does not work, the same screen comes back
+	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+	{
+		PC->ClientTravel(FString::Printf(TEXT("%s?Nick=%s"), *Clean, *BKLan::CleanName(Save->Nick)), TRAVEL_Absolute);
+	}
+}
+
+void ABKDirector::ToMenu()
+{
+	GStart = EStart::Menu;
+	UGameplayStatics::SetGamePaused(this, false);
+	const FName Level(*UGameplayStatics::GetCurrentLevelName(this));
+	UGameplayStatics::OpenLevel(this, Level, true, TEXT("closed"));
 }
 
 void ABKDirector::ReadNote(int32 Page)
@@ -262,49 +330,21 @@ void ABKDirector::ReadNote(int32 Page)
 
 int32 ABKDirector::CountPages() const
 {
-	return Save ? FMath::CountBits(static_cast<uint64>(Save->Pages)) : 0;
+	return Save ? FMath::CountBits64(static_cast<uint64>(Save->Pages)) : 0;
 }
 
-void ABKDirector::Talk(const TCHAR* Who, const TCHAR* Text)
-{
-	Lines.Add({ FString(Who), FString(Text) });
-}
-
+/** Talks live in the file of the story, every line is "who: what" */
 void ABKDirector::TalkAt(int32 Place)
 {
-	const TCHAR* const Mir = TEXT("Мирфайз");
-	const TCHAR* const Kam = TEXT("Камронбек");
-	const TCHAR* const Amir = TEXT("Амирбек");
-	const TCHAR* const It = TEXT("Асадбек «Айти»");
-	const TCHAR* const Vio = TEXT("Асадбек «Скрипач»");
 	const int32 Last = Checkpoints.Num() - 1;
-	if (Place <= 0)
+	const FString Name = Place >= 100 ? FString::Printf(TEXT("Разговор ворота %d"), Place - 99) : Place >= Last ? FString(TEXT("Разговор метро")) : FString::Printf(TEXT("Разговор %d"), FMath::Max(0, Place));
+	for (const FString& Line : BKStory::Part(Name))
 	{
-		Talk(Kam, TEXT("Телефоны молчат. Вообще ни у кого нет связи."));
-		Talk(It, TEXT("Последнее сообщение в чате: не пейте воду и кофе. Больше ничего не успели написать."));
-		Talk(Mir, TEXT("Держимся вместе. Идём к метро, под землёй безопаснее."));
-	}
-	else if (Place >= Last)
-	{
-		Talk(Kam, TEXT("Ворота закрыты! Дайте мне две минуты, я запущу привод вручную!"));
-		Talk(Vio, TEXT("Они услышали нас. Прикрывайте Камрона!"));
-	}
-	else if (Place == 1)
-	{
-		Talk(Amir, TEXT("Час назад эти люди просто гуляли здесь с детьми."));
-		Talk(Vio, TEXT("Я видел, как один укусил охранника. Через минуту охранник встал, но это был уже не он."));
-		Talk(Mir, TEXT("Значит, не даём себя укусить. Проверьте патроны."));
-	}
-	else if (Place == 2)
-	{
-		Talk(It, TEXT("Я поднял запись с камер кофейни. Мужчина в сером пальто разбил ампулу над чужим стаканом."));
-		Talk(Kam, TEXT("То есть всё это началось с одного стакана кофе?"));
-		Talk(It, TEXT("Он что-то писал в тетради и вырывал листы. Если найдём их, поймём, как это остановить."));
-	}
-	else
-	{
-		Talk(Amir, TEXT("Мужчина в сером пальто шёл туда же, куда и мы. К метро."));
-		Talk(Mir, TEXT("Осталось немного. Не останавливаемся."));
+		FString Who, Text;
+		if (Line.Split(TEXT(":"), &Who, &Text))
+		{
+			MulticastTalk(Who.TrimStartAndEnd(), Text.TrimStartAndEnd());
+		}
 	}
 }
 
@@ -317,24 +357,34 @@ void ABKDirector::Act(int32 Item)
 		{
 		case 0: Open(EBKScreen::None); Resume(); break;
 		case 1: Begin(false); break;
-		case 2: Open(EBKScreen::None); bTour = true; break;
-		case 3: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
-		case 4: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
+		case 2: Open(EBKScreen::Net); break;
+		case 3: Open(EBKScreen::None); bTour = true; break;
+		case 4: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
+		case 5: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
 		default: UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false); break;
 		}
 		return;
 	}
 	if (Screen == EBKScreen::Pause)
 	{
-		const FName Level(*UGameplayStatics::GetCurrentLevelName(this));
 		switch (Item)
 		{
 		case 0: Open(EBKScreen::None); break;
 		case 1: Open(EBKScreen::None); if (Hero.IsValid()) { Hero->SetFly(!Hero->IsFlying()); } break;
-		case 2: GStart = EStart::Continue; UGameplayStatics::SetGamePaused(this, false); UGameplayStatics::OpenLevel(this, Level); break;
+		case 2:
+			Open(EBKScreen::None);
+			if (HasAuthority())
+			{
+				TeamReturn();
+			}
+			else if (Hero.IsValid())
+			{
+				Hero->Tell(TEXT("Вернуть всех может только тот, кто создал игру"));
+			}
+			break;
 		case 3: Back = EBKScreen::Pause; Open(EBKScreen::Settings); break;
 		case 4: Back = EBKScreen::Pause; Open(EBKScreen::Help); break;
-		case 5: GStart = EStart::Menu; UGameplayStatics::SetGamePaused(this, false); UGameplayStatics::OpenLevel(this, Level); break;
+		case 5: ToMenu(); break;
 		default: UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false); break;
 		}
 	}
@@ -455,16 +505,20 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		{
 			DrawRect(FLinearColor(0, 0, 0, 0.055f), 0, 0, W * (0.24f + i * 0.018f), H);
 		}
-		Text(TEXT("БИР КУН"), 110 * S, 150 * S, 76, Paper);
+		Text(BKStory::Word(TEXT("Название"), TEXT("БИР КУН")), 110 * S, 150 * S, 76, Paper);
 		DrawRect(Blood, 114 * S, 286 * S, 330 * S, 4 * S);
-		Text(TEXT("Ташкент. Один день, который всё изменил"), 114 * S, 302 * S, 15, Dim, false, false);
+		Text(BKStory::Word(TEXT("Подпись"), TEXT("Один день, который всё изменил")), 114 * S, 302 * S, 15, Dim, false, false);
 		const bool bSaved = Director->Save && Director->Save->Place > 1;
-		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Осмотреть город (ноклип)"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 66, 25, bSaved ? -1 : 0);
+		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Играть с друзьями"), TEXT("Осмотреть город (ноклип)"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 62, 25, bSaved ? -1 : 0);
 		if (bSaved)
 		{
-			Text(FString::Printf(TEXT("Убежище %d.  Записи доктора: %d из %d"), Director->Save->Place - 1, Director->CountPages(), PageNum), 122 * S, 386 * S, 12, Warm, false, false);
+			Text(FString::Printf(TEXT("Убежище %d.  Записи доктора: %d из %d"), Director->Save->Place - 1, Director->CountPages(), PageCount()), 122 * S, 386 * S, 12, Warm, false, false);
 		}
 		Text(TEXT("Тестовая версия.  План города: © OpenStreetMap contributors (ODbL)"), 114 * S, H - 60 * S, 11, Dim, false, false);
+		if (!BKLan::Trouble.IsEmpty())
+		{
+			Text(BKLan::Trouble, 122 * S, H - 120 * S, 16, FLinearColor(1.0f, 0.4f, 0.3f), false, false);
+		}
 		if (Done != INDEX_NONE)
 		{
 			Director->Act(Done);
@@ -472,10 +526,29 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		return true;
 	}
 
+	case EBKScreen::Net:
+		DrawNet(Director, bBackKey && bOld);
+		return true;
+
+	case EBKScreen::Wait:
+		DrawRect(FLinearColor(0, 0, 0, 0.75f), 0, 0, W, H);
+		Text(TEXT("Подключаюсь к игре друга"), W * 0.5f, H * 0.44f, 28, Paper, true);
+		Text(TEXT("Город загружается, это может занять минуту.  Esc: отмена"), W * 0.5f, H * 0.44f + 54 * S, 14, Dim, true, false);
+		if ((bBackKey && bOld) || Age > 90.0f || !BKLan::Trouble.IsEmpty())
+		{
+			if (Age > 90.0f && BKLan::Trouble.IsEmpty())
+			{
+				BKLan::Trouble = TEXT("Друг не отвечает. Проверьте адрес и брандмауэр Windows");
+			}
+			GEngine->CancelAllPending();
+			Director->Open(EBKScreen::Net);
+		}
+		return true;
+
 	case EBKScreen::Pause:
 	{
 		DrawRect(FLinearColor(0, 0, 0, 0.62f), 0, 0, W, H);
-		Text(TEXT("ПАУЗА"), 110 * S, 170 * S, 46, Paper);
+		Text(Director->IsShared() ? TEXT("МЕНЮ (игра идёт)") : TEXT("ПАУЗА"), 110 * S, 170 * S, 46, Paper);
 		const bool bFly = Director->GetHero() && Director->GetHero()->IsFlying();
 		const int32 Done = Menu(Director, { TEXT("Продолжить"), bFly ? TEXT("Выключить ноклип") : TEXT("Включить ноклип (осмотр карты)"), TEXT("С последнего убежища"), TEXT("Настройки"), TEXT("Управление"), TEXT("В главное меню"), TEXT("Выход из игры") }, 122 * S, 320 * S, 66, 25, -1);
 		if (bBackKey && bOld)
@@ -499,28 +572,30 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 			FString::Printf(TEXT("Громкость:  < %d >"), Save->Volume),
 			FString::Printf(TEXT("Скорость мыши:  < %d >"), Save->Mouse),
 			FString::Printf(TEXT("Экран:  < %s >"), Save->bWindow ? TEXT("Окно") : TEXT("Во весь экран")),
+			FString::Printf(TEXT("NVIDIA DLSS:  < %s >"), !IConsoleManager::Get().FindConsoleVariable(TEXT("r.NGX.DLSS.Enable")) ? TEXT("нет в этой сборке") : Save->bDlss ? TEXT("Да") : TEXT("Нет")),
 			TEXT("Назад") }, 122 * S, 330 * S, 70, 25, -1);
 		int32 Way = PC->WasInputKeyJustPressed(EKeys::Right) || PC->WasInputKeyJustPressed(EKeys::D) ? 1 : PC->WasInputKeyJustPressed(EKeys::Left) || PC->WasInputKeyJustPressed(EKeys::A) ? -1 : 0;
 		const int32 Row = Director->Pick;
-		if (Way == 0 && Done != INDEX_NONE && Done < 4)
+		if (Way == 0 && Done != INDEX_NONE && Done < 5)
 		{
 			Way = 1;
 		}
-		if (Way != 0 && Row < 4)
+		if (Way != 0 && Row < 5)
 		{
 			switch (Row)
 			{
 			case 0: Save->Quality = (Save->Quality + Way + 4) % 4; break;
 			case 1: Save->Volume = (Save->Volume + Way + 11) % 11; break;
 			case 2: Save->Mouse = (Save->Mouse + Way - 1 + 20) % 20 + 1; break;
-			default: Save->bWindow = !Save->bWindow; break;
+			case 3: Save->bWindow = !Save->bWindow; break;
+			default: Save->bDlss = !Save->bDlss; break;
 			}
 			Save->Write();
 			Director->ApplySettings();
 			BKAsset::Play2D(this, TEXT("Dry"), 0.4f, 1.3f);
 		}
-		Text(TEXT("Стрелки или мышь. На ноутбуке лучше «Средне» или «Высоко»."), 122 * S, 760 * S, 13, Dim, false, false);
-		if ((bBackKey && bOld) || Done == 4)
+		Text(TEXT("Стрелки или мышь. На ноутбуке лучше «Средне» или «Высоко»."), 122 * S, 780 * S, 13, Dim, false, false);
+		if ((bBackKey && bOld) || Done == 5)
 		{
 			Director->Open(Director->Back);
 		}
@@ -565,21 +640,16 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		TArray<FString> Slides;
 		if (Director->Screen == EBKScreen::Intro)
 		{
-			for (const TCHAR* It : Prologue)
-			{
-				Slides.Add(It);
-			}
+			Slides = BKStory::Part(TEXT("Пролог"));
 		}
 		else
 		{
-			Slides.Add(TEXT("Ворота закрылись за нашей спиной. Поезд тронулся в темноту."));
-			Slides.Add(TEXT("У стены вагона сидел человек в сером пальто. Доктор Рейн. Он уже не дышал, но крепко сжимал в руке вторую ампулу."));
-			Slides.Add(Director->CountPages() >= PageNum - 1
-				? TEXT("У нас были его записи. Мы знали, что это сыворотка и как она работает. Впервые за этот день кто-то засмеялся.")
-				: TEXT("На ампуле не было ни слова. Его записи остались где-то в городе. Мы не знали, лекарство это или новая беда."));
-			Slides.Add(TEXT("Амирбек молчал всю дорогу и прятал руку в рукаве. Под рукавом был укус."));
-			Slides.Add(TEXT("До конца первого часа оставалось одиннадцать минут."));
-			Slides.Add(TEXT("ПРОДОЛЖЕНИЕ СЛЕДУЕТ"));
+			// the end depends on the found notes
+			Slides = BKStory::Part(Director->CountPages() >= PageCount() - 1 ? TEXT("Концовка с записями") : TEXT("Концовка без записей"));
+		}
+		if (Slides.IsEmpty())
+		{
+			Slides.Add(TEXT("..."));
 		}
 		DrawRect(FLinearColor(0, 0, 0, 1), 0, 0, W, H);
 		const int32 Now = FMath::Min(Director->Slide, Slides.Num() - 1);
@@ -600,8 +670,7 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 				}
 				else
 				{
-					GStart = EStart::Menu;
-					UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)));
+					Director->ToMenu();
 				}
 			}
 			else
@@ -622,13 +691,12 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		{
 			DrawRect(FLinearColor(0.25f, 0.33f, 0.45f, 0.20f), X + 40 * S, Y + (190 + i * 38) * S, Wide - 80 * S, 1.5f);
 		}
-		const FPage& Page = Pages[Director->NotePage];
 		const FLinearColor Ink(0.03f, 0.04f, 0.10f);
 		bInk = true;
-		Text(Page.Title, X + 70 * S, Y + 80 * S, 27, Ink, false, false);
-		Block(Page.Text, X + 70 * S, Y + 190 * S, Wide - 150 * S, 21, Ink, false);
+		Text(PageTitle(Director->NotePage, true), X + 70 * S, Y + 80 * S, 27, Ink, false, false);
+		Block(PageTitle(Director->NotePage, false), X + 70 * S, Y + 190 * S, Wide - 150 * S, 21, Ink, false);
 		bInk = false;
-		Text(FString::Printf(TEXT("Записи доктора: %d из %d       E: закрыть"), Director->CountPages(), PageNum), W * 0.5f, Y + Tall + 18 * S, 13, Warm, true, false);
+		Text(FString::Printf(TEXT("Записи доктора: %d из %d       E: закрыть"), Director->CountPages(), PageCount()), W * 0.5f, Y + Tall + 18 * S, 13, Warm, true, false);
 		if (bOld && (bBackKey || PC->WasInputKeyJustPressed(EKeys::E) || PC->WasInputKeyJustPressed(EKeys::SpaceBar) || PC->WasInputKeyJustPressed(EKeys::LeftMouseButton)))
 		{
 			Director->Open(EBKScreen::None);
@@ -637,6 +705,141 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 	}
 	}
 	return false;
+}
+
+/** One line that is typed on the keyboard: a name or an address */
+void ABKHUD::Type(FString& Line, int32 Most, bool bAddress)
+{
+	APlayerController* PC = GetOwningPlayerController();
+	static const TPair<FKey, TCHAR> Signs[] = {
+		{ EKeys::Zero, TEXT('0') }, { EKeys::One, TEXT('1') }, { EKeys::Two, TEXT('2') }, { EKeys::Three, TEXT('3') }, { EKeys::Four, TEXT('4') }, { EKeys::Five, TEXT('5') }, { EKeys::Six, TEXT('6') }, { EKeys::Seven, TEXT('7') }, { EKeys::Eight, TEXT('8') }, { EKeys::Nine, TEXT('9') },
+		{ EKeys::NumPadZero, TEXT('0') }, { EKeys::NumPadOne, TEXT('1') }, { EKeys::NumPadTwo, TEXT('2') }, { EKeys::NumPadThree, TEXT('3') }, { EKeys::NumPadFour, TEXT('4') }, { EKeys::NumPadFive, TEXT('5') }, { EKeys::NumPadSix, TEXT('6') }, { EKeys::NumPadSeven, TEXT('7') }, { EKeys::NumPadEight, TEXT('8') }, { EKeys::NumPadNine, TEXT('9') },
+		{ EKeys::Period, TEXT('.') }, { EKeys::Decimal, TEXT('.') }, { EKeys::Slash, TEXT('.') }, { EKeys::Comma, TEXT('.') }, { EKeys::Semicolon, TEXT(':') }, { EKeys::Hyphen, TEXT('-') } };
+	const bool bCtrl = PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl);
+	if (bCtrl && PC->WasInputKeyJustPressed(EKeys::V))
+	{
+		FString Paste;
+		FPlatformApplicationMisc::ClipboardPaste(Paste);
+		Line = (Line + Paste.TrimStartAndEnd()).Left(Most);
+		return;
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::BackSpace))
+	{
+		Line.LeftChopInline(1);
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::Delete))
+	{
+		Line.Reset();
+	}
+	if (Line.Len() >= Most || bCtrl)
+	{
+		return;
+	}
+	for (const auto& It : Signs)
+	{
+		if (PC->WasInputKeyJustPressed(It.Key))
+		{
+			Line.AppendChar(It.Value);
+		}
+	}
+	const bool bBig = PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
+	for (TCHAR C = TEXT('A'); C <= TEXT('Z'); ++C)
+	{
+		if (PC->WasInputKeyJustPressed(FKey(*FString(1, &C))))
+		{
+			Line.AppendChar(bBig && !bAddress ? C : FChar::ToLower(C));
+		}
+	}
+}
+
+/** Create a game, find the game of a friend or come by an address */
+void ABKHUD::DrawNet(ABKDirector* Director, bool bBackKey)
+{
+	APlayerController* PC = GetOwningPlayerController();
+	const float W = Canvas->SizeX, H = Canvas->SizeY, S = H / 1080.0f;
+	UBKSave* Save = Director->Save;
+	BKLan::Listen();
+	DrawRect(FLinearColor(0, 0, 0, 0.72f), 0, 0, W, H);
+	Text(TEXT("ИГРАТЬ С ДРУЗЬЯМИ"), 110 * S, 110 * S, 46, Paper);
+	Text(TEXT("До пяти человек. Каждый становится одним из друзей, остальными управляет компьютер."), 114 * S, 180 * S, 14, Dim, false, false);
+
+	const TArray<FBKFound> Games = BKLan::Found();
+	const bool bCursor = FMath::Fmod(GetWorld()->GetRealTimeSeconds(), 1.0) < 0.55;
+	TArray<FString> Items = {
+		TEXT("Создать игру с начала"),
+		Save->Place > 1 ? TEXT("Создать игру с последнего убежища") : TEXT("(последнего убежища пока нет)"),
+		FString::Printf(TEXT("Моё имя:  %s%s"), *Save->Nick, Director->Typing == 1 && bCursor ? TEXT("_") : TEXT("")),
+		FString::Printf(TEXT("Адрес друга:  %s%s"), Save->Address.IsEmpty() && Director->Typing != 2 ? TEXT("нажмите и введите") : *Save->Address, Director->Typing == 2 && bCursor ? TEXT("_") : TEXT("")),
+		TEXT("Войти по адресу"),
+		TEXT("Назад") };
+	for (const FBKFound& It : Games)
+	{
+		Items.Add(FString::Printf(TEXT("Войти к игроку %s   (%d из %d)"), *It.Name, It.Players, ABKGame::MaxTeam));
+	}
+
+	int32 Done = INDEX_NONE;
+	if (Director->Typing > 0)
+	{
+		Type(Director->Typing == 1 ? Save->Nick : Save->Address, Director->Typing == 1 ? 16 : 40, Director->Typing == 2);
+		const bool bEnd = PC->WasInputKeyJustPressed(EKeys::Enter) || PC->WasInputKeyJustPressed(EKeys::Escape) || PC->WasInputKeyJustPressed(EKeys::LeftMouseButton);
+		for (int32 i = 0; i < Items.Num(); ++i)
+		{
+			Text(Items[i], 122 * S, (260 + i * 62) * S, 23, i == Director->Typing + 1 ? Warm : Dim, false, false);
+		}
+		if (bEnd)
+		{
+			Save->Nick = BKLan::CleanName(Save->Nick);
+			Save->Write();
+			Director->Typing = 0;
+			Director->ScreenAt = GetWorld()->GetRealTimeSeconds();
+		}
+		return;
+	}
+	Done = Menu(Director, Items, 122 * S, 260 * S, 62, 23, Save->Place > 1 ? -1 : 1);
+
+	float Y = 260 * S;
+	const float X = W * 0.60f;
+	Text(TEXT("Ваш адрес для друзей"), X, Y, 15, Warm, false, false);
+	Y += 34 * S;
+	for (const FString& It : BKLan::Mine())
+	{
+		Text(It, X, Y, 17, Paper, false, false);
+		Y += 32 * S;
+	}
+	Y += 16 * S;
+	Y = Block(TEXT("Дома, в одной сети Wi-Fi: один создаёт игру, у остальных она сама появится в списке слева."), X, Y, W * 0.36f, 14, Dim, false) + 10 * S;
+	Y = Block(TEXT("Через интернет: все ставят бесплатную программу Radmin VPN и входят в одну сеть. После этого игра видна так же, как дома."), X, Y, W * 0.36f, 14, Dim, false) + 10 * S;
+	Block(TEXT("Если Windows спросит о доступе к сети, разрешите."), X, Y, W * 0.36f, 14, Dim, false);
+	if (Games.IsEmpty())
+	{
+		Text(TEXT("Ищу игры в сети..."), 122 * S, (260 + Items.Num() * 62 + 6) * S, 14, Dim, false, false);
+	}
+	if (!BKLan::Trouble.IsEmpty())
+	{
+		Block(BKLan::Trouble, 122 * S, H - 120 * S, W * 0.8f, 16, FLinearColor(1.0f, 0.4f, 0.3f), false);
+	}
+
+	if (bBackKey)
+	{
+		Director->Open(EBKScreen::Main);
+		return;
+	}
+	switch (Done)
+	{
+	case INDEX_NONE: break;
+	case 0: Director->Host(false); break;
+	case 1: Director->Host(true); break;
+	case 2: Director->Typing = 1; break;
+	case 3: Director->Typing = 2; break;
+	case 4: Director->Join(Save->Address); break;
+	case 5: Director->Open(EBKScreen::Main); break;
+	default:
+		if (Games.IsValidIndex(Done - 6))
+		{
+			Director->Join(Games[Done - 6].Address);
+		}
+		break;
+	}
 }
 
 /** What the friends say, one line after another */

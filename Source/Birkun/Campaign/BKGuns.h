@@ -24,6 +24,8 @@ enum class EBKItem : uint8
 	Shotgun,
 	Rifle,
 	Launcher,
+	Assault,
+	Quiet,
 	Grenade,
 	Medkit,
 	Ammo
@@ -54,10 +56,16 @@ struct FBKGun
 	FVector Muzzle;
 	FVector Magazine;
 
+	/** How far the infected hear a shot, cm */
+	float Loud() const { return FCString::Strcmp(Sound, TEXT("Quiet")) == 0 ? 450.0f : 2600.0f; }
 	bool IsPistol() const { return Slot == 1; }
 	FString Path() const { return Model[0] == TEXT('/') ? FString(Model) : FString(TEXT("/Game/Birkun/Weapons/")) + Model; }
+	/** Models of the Epic pack begin at the top of the grip, our own ones in the middle of the palm */
+	FVector Base() const { return Model[0] == TEXT('/') ? FVector(0.0, 4.5, 9.5) : FVector::ZeroVector; }
+	/** Put a model into the hand it is attached to. No gun: the thing lies in the palm as it is */
+	static void Seat(USceneComponent* Thing, const FBKGun* Gun);
 	static const FBKGun& Get(int32 Id);
-	static constexpr int32 Num = 6;
+	static constexpr int32 Num = 8;
 };
 
 namespace BKAsset
@@ -132,6 +140,11 @@ class BIRKUN_API ABKUse : public AActor
 public:
 
 	virtual FString GetPrompt(const ABKHero* Hero) const { return FString(); }
+
+	/** On the machine of the player. True when nothing is left for the host */
+	virtual bool UseHere(ABKHero* Hero) { return false; }
+
+	/** On the host */
 	virtual void Use(ABKHero* Hero) {}
 	virtual FVector GetUsePoint() const { return GetActorLocation(); }
 	virtual float GetUseRange() const { return 190.0f; }
@@ -148,8 +161,14 @@ public:
 
 	ABKPickup();
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Pickup")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing=OnRep_Item, Category="Pickup")
 	EBKItem Item = EBKItem::Smg;
+
+	UFUNCTION()
+	void OnRep_Item();
+
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual bool UseHere(ABKHero* Hero) override;
 
 	/** Bullets left in a dropped gun. -1 means full */
 	int32 Mag = -1;
@@ -195,8 +214,11 @@ public:
 	/** Explodes on contact when shot from the launcher */
 	void Launch(const FVector& Velocity, bool bInContact);
 
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	void Burst(const FVector& At, float Radius, float Damage);
 	static void Explode(UWorld* World, const FVector& At, AActor* Causer, float Radius, float Damage);
 
 protected:
@@ -204,9 +226,14 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category="Grenade")
 	UStaticMeshComponent* Model;
 
+	UPROPERTY(Replicated)
+	FVector_NetQuantize First = FVector::ZeroVector;
+
+	UPROPERTY(Replicated)
+	bool bContact = false;
+
 	FVector Speed = FVector::ZeroVector;
 	float Fuse = 2.4f;
-	bool bContact = false;
 	double NextBeep = 0.0;
 };
 

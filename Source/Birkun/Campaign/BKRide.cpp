@@ -1,8 +1,10 @@
-// Bir kun: cars that can be driven and the metro
+﻿// Bir kun: cars that can be driven and the metro
 
 #include "BKRide.h"
 
 #include "BKCampaign.h"
+#include "BKNet.h"
+#include "Net/UnrealNetwork.h"
 #include "Camera/CameraTypes.h"
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
@@ -38,6 +40,10 @@ ABKCar::ABKCar()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = false;
+	bReplicates = true;
+	NetDormancy = DORM_Initial;		// sleeps until somebody opens the door
+	SetNetUpdateFrequency(20.0f);
+	SetNetCullDistanceSquared(FMath::Square(60000.0f));
 
 	Box = CreateDefaultSubobject<UBoxComponent>(TEXT("Box"));
 	RootComponent = Box;
@@ -142,94 +148,284 @@ float ABKCar::GetKmh() const
 	return static_cast<float>(FVector::DotProduct(Velocity, FRotator(0.0f, Yaw, 0.0f).Vector())) * 0.036f;
 }
 
-FString ABKCar::GetPrompt(const ABKHero* Hero) const
+void ABKCar::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-	return FString::Printf(TEXT("[E] Сесть за руль: %s"), FBKBody::Get(Body).Title);
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ABKCar, Crew);
+	DOREPLIFETIME(ABKCar, Drive);
 }
 
+ABKHero* ABKCar::GetDriver() const
+{
+	return Crew.Num() ? Cast<ABKHero>(Crew[0]) : nullptr;
+}
+
+/** This machine moves the car: the one of the driver, or the host when nobody drives */
+bool ABKCar::IsMine() const
+{
+	const ABKHero* Driver = GetDriver();
+	return Driver ? Driver->IsLocallyControlled() : HasAuthority();
+}
+
+FTransform ABKCar::SeatPlace(int32 Index) const
+{
+	const FBKBody& B = FBKBody::Get(Body);
+	static const FVector2D Places[5] = { FVector2D(0, -1), FVector2D(0, 1), FVector2D(-1, -1), FVector2D(-1, 1), FVector2D(-1, 0) };
+	const FVector2D& Where = Places[FMath::Clamp(Index, 0, 4)];
+	const FVector At(B.Seat * 100.0f + Where.X * 82.0f, Where.Y * B.Width * 21.0f, B.Eye * 100.0f - 106.0f);
+	return FTransform(FQuat::Identity, At) * Sprung->GetComponentTransform();
+}
+
+FString ABKCar::GetPrompt(const ABKHero* Hero) const
+{
+	return FString(GetDriver() ? TEXT("[E] Сесть рядом: ") : TEXT("[E] Сесть за руль: ")) + FBKBody::Get(Body).Title;
+}
+
+bool ABKCar::CanUse(const ABKHero* Hero) const
+{
+	if (!GetDriver())
+	{
+		return true;
+	}
+	for (int32 i = 1; i < 5; ++i)
+	{
+		if (!Crew.IsValidIndex(i) || !Cast<ABKHero>(Crew[i]))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/** On the host */
 void ABKCar::Use(ABKHero* Hero)
 {
-	if (!Hero || Driver.IsValid())
+	if (!Hero || Crew.Contains(Hero))
 	{
 		return;
 	}
-	Driver = Hero;
-	const FBKBody& B = FBKBody::Get(Body);
-	SetActorTickEnabled(true);
-	EnteredAt = GetWorld()->GetTimeSeconds();
+	Crew.SetNum(5);
+	if (Crew[0])
+	{
+		// a passenger. A friend who goes by himself gives his seat
+		int32 Place = Crew.IndexOfByPredicate([](const AActor* It) { return !IsValid(It); });
+		if (Place == INDEX_NONE)
+		{
+			Place = Crew.IndexOfByPredicate([](const AActor* It) { return It && It->IsA<ABKFriend>(); });
+			if (Place == INDEX_NONE)
+			{
+				return;
+			}
+			Cast<ABKFriend>(Crew[Place])->GetOff(GetActorLocation() - FRotator(0.0f, Yaw, 0.0f).Vector() * (FBKBody::Get(Body).Length * 50.0f + 90.0f), Yaw);
+		}
+		Crew[Place] = Hero;
+		OnRep_Crew();
+		return;
+	}
+	SetNetDormancy(DORM_Awake);
+	Crew[0] = Hero;
+	SetOwner(Hero);
 	Yaw = GetActorRotation().Yaw;
-	Hero->Board(this);
+	SetActorTickEnabled(true);
+	Report();
 
 	// everyone who is near takes a seat
-	Riders.Reset();
 	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
-		static const FVector2D Places[4] = { FVector2D(0, 1), FVector2D(-1, -1), FVector2D(-1, 1), FVector2D(-1, 0) };
-		int32 Place = 0;
+		int32 Place = 1;
 		for (ABKFriend* It : Director->GetFriends())
 		{
-			if (IsValid(It) && !It->IsDown() && Place < 4 && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 4500.0f)
+			if (IsValid(It) && !It->IsDown() && !It->IsRiding() && Place < 5 && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 4500.0f)
 			{
-				const FVector At(B.Seat * 100.0f + Places[Place].X * 82.0f, Places[Place].Y * B.Width * 21.0f, B.Eye * 100.0f - 106.0f);
-				It->Ride(this, Sprung, At);
-				Riders.Add(It);
-				++Place;
+				It->Ride(this, Sprung, Sprung->GetComponentTransform().InverseTransformPosition(SeatPlace(Place).GetLocation()));
+				Crew[Place++] = It;
 			}
 		}
 	}
-	BKAsset::Play(this, TEXT("Door"), GetActorLocation(), 0.9f);
-	BKAsset::Play(this, TEXT("Start"), GetActorLocation(), 0.8f);
-	if (Engine->Sound)
+	OnRep_Crew();
+	ForceNetUpdate();
+}
+
+/** Everybody sees who has got in and who has got out */
+void ABKCar::OnRep_Crew()
+{
+	const bool bWasDriven = Known.Num() && Known[0];
+	for (AActor* It : Known)
 	{
-		Engine->Play();
+		if (ABKHero* Hero = Cast<ABKHero>(It))
+		{
+			if (!Crew.Contains(It) && Hero->GetCar() == this)
+			{
+				Hero->Alight();
+			}
+		}
+	}
+	for (int32 i = 0; i < Crew.Num(); ++i)
+	{
+		ABKHero* Hero = Cast<ABKHero>(Crew[i]);
+		if (Hero && Hero->GetCar() != this)
+		{
+			Hero->Board(this, i);
+			if (Hero->IsLocallyControlled())
+			{
+				Chase = GetActorLocation() - FRotator(0.0f, Yaw, 0.0f).Vector() * 600.0f + FVector(0, 0, 220);
+			}
+		}
+	}
+	Known = Crew;
+	const bool bDriven = GetDriver() != nullptr;
+	if (bDriven != bWasDriven)
+	{
+		SetActorTickEnabled(true);
+		BKAsset::Play(this, TEXT("Door"), GetActorLocation(), 0.9f);
+		if (bDriven)
+		{
+			BKAsset::Play(this, TEXT("Start"), GetActorLocation(), 0.8f);
+			if (Engine->Sound)
+			{
+				Engine->Play();
+			}
+		}
+		else
+		{
+			Engine->FadeOut(0.4f, 0.0f);
+		}
 	}
 	for (USpotLightComponent* Beam : Beams)
 	{
-		Beam->SetVisibility(bLights);
+		Beam->SetVisibility(bDriven && bLights);
 	}
-	Chase = GetActorLocation() - FRotator(0.0f, Yaw, 0.0f).Vector() * 600.0f + FVector(0, 0, 220);
 }
 
-void ABKCar::Leave()
+/** On the host */
+void ABKCar::Leave(ABKHero* Who)
 {
-	ABKHero* Hero = Driver.Get();
-	Driver.Reset();
+	const int32 Place = Crew.IndexOfByKey(Who);
+	if (Place == INDEX_NONE)
+	{
+		return;
+	}
 	const FBKBody& B = FBKBody::Get(Body);
 	const FRotator Flat(0.0f, Yaw, 0.0f);
 	auto Free = [&](float Along, float Side) -> FVector
 	{
 		return GetActorLocation() + Flat.RotateVector(FVector(Along, Side * (B.Width * 50.0f + 60.0f), 60.0f));
 	};
-	if (Hero)
+	// the first side where a person fits
+	const float Side = Place == 1 || Place == 3 ? 1.0f : -1.0f;
+	const float Along = Place > 1 ? -90.0f : 0.0f;
+	FVector Out = Free(Along, Side);
+	for (const FVector2D Try : { FVector2D(Along, Side), FVector2D(Along, -Side), FVector2D(-120, Side), FVector2D(-120, -Side), FVector2D(120, Side), FVector2D(120, -Side) })
 	{
-		// the first side where a person fits
-		FVector Out = Free(0.0f, -1.0f);
-		for (const FVector2D Try : { FVector2D(0, -1), FVector2D(0, 1), FVector2D(-120, -1), FVector2D(-120, 1), FVector2D(120, -1), FVector2D(120, 1) })
+		const FVector At = Free(Try.X, Try.Y);
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKLeave), false, this);
+		Params.AddIgnoredActor(Who);
+		if (!GetWorld()->OverlapBlockingTestByChannel(At, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(34.0f, 90.0f), Params))
 		{
-			const FVector At = Free(Try.X, Try.Y);
-			FCollisionQueryParams Params(SCENE_QUERY_STAT(BKLeave), false, this);
-			Params.AddIgnoredActor(Hero);
-			if (!GetWorld()->OverlapBlockingTestByChannel(At, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(34.0f, 90.0f), Params))
+			Out = At;
+			break;
+		}
+	}
+	Crew[Place] = nullptr;
+	if (Place == 0)
+	{
+		// without the driver all friends get out, the players decide by themselves
+		for (int32 i = 1; i < Crew.Num(); ++i)
+		{
+			if (ABKFriend* It = Cast<ABKFriend>(Crew[i]))
 			{
-				Out = At;
-				break;
+				It->GetOff(Free(-90.0f * ((i - 1) / 2), i % 2 ? 1.0f : -1.0f), Yaw);
+				Crew[i] = nullptr;
 			}
 		}
-		Hero->Alight(Out, Yaw);
+		SetOwner(nullptr);
+		SetActorTickEnabled(true);
 	}
-	for (int32 i = 0; i < Riders.Num(); ++i)
+	OnRep_Crew();
+	Who->Place(Out + FVector(0, 0, 45), Yaw);
+	ForceNetUpdate();
+}
+
+void ABKCar::Report()
+{
+	Drive.At = GetActorLocation();
+	Drive.Velocity = Velocity;
+	Drive.Yaw = Yaw;
+	Drive.Turn = Turn;
+	Drive.Health = static_cast<uint8>(FMath::Clamp(Health, 0.0f, 1.0f) * 255.0f);
+	Drive.bLights = bLights;
+}
+
+void ABKCar::ServerDrive_Implementation(const FBKDrive& New)
+{
+	if (!GetDriver() || IsMine())
 	{
-		if (IsValid(Riders[i]))
+		return;
+	}
+	Drive = New;
+	OnRep_Drive();
+}
+
+void ABKCar::OnRep_Drive()
+{
+	if (IsMine())
+	{
+		return;
+	}
+	HeardAt = GetWorld()->GetTimeSeconds();
+	Health = Drive.Health / 255.0f;
+	if (bLights != Drive.bLights)
+	{
+		bLights = Drive.bLights;
+		for (USpotLightComponent* Beam : Beams)
 		{
-			Riders[i]->GetOff(Free(-90.0f * (i / 2), i % 2 ? 1.0f : -1.0f), Yaw);
+			Beam->SetVisibility(bLights && GetDriver());
 		}
 	}
-	Riders.Reset();
-	BKAsset::Play(this, TEXT("Door"), GetActorLocation(), 0.9f);
-	Engine->FadeOut(0.4f, 0.0f);
-	for (USpotLightComponent* Beam : Beams)
+	SetActorTickEnabled(true);
+}
+
+/** The car of somebody else: goes smoothly to where it has been seen last */
+void ABKCar::Follow(float DT)
+{
+	const float Late = FMath::Min(0.25f, static_cast<float>(GetWorld()->GetTimeSeconds() - HeardAt));
+	const FVector Goal = FVector(Drive.At) + FVector(Drive.Velocity) * Late;
+	const FVector Now = GetActorLocation();
+	const bool bFar = FVector::Dist2D(Goal, Now) > 1200.0f;
+	const FVector Next = bFar ? Goal : FMath::VInterpTo(Now, Goal, DT, 9.0f);
+	Yaw = bFar ? Drive.Yaw : Yaw + FMath::FindDeltaAngleDegrees(Yaw, Drive.Yaw) * FMath::Clamp(DT * 9.0f, 0.0f, 1.0f);
+	Velocity = Drive.Velocity;
+	Turn = FMath::FInterpTo(Turn, Drive.Turn, DT, 10.0f);
+	SetActorLocationAndRotation(FVector(Next.X, Next.Y, bFar ? Goal.Z : Now.Z), FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+	const float Along = static_cast<float>(FVector::DotProduct(Velocity, FRotator(0.0f, Yaw, 0.0f).Vector()));
+	Spin += FMath::RadiansToDegrees(Along * DT / (FBKBody::Get(Body).Wheel * 100.0f));
+	Hum(Along, FMath::Abs(Along) > 60.0f ? 0.6f : 0.0f, DT);
+}
+
+void ABKCar::MulticastHorn_Implementation()
+{
+	BKAsset::Play(this, TEXT("Horn"), GetActorLocation(), 1.0f, FBKBody::Get(Body).Mass > 1.2f ? 0.88f : 1.08f, 9000.0f);
+	ABKDirector* Director = ABKDirector::Get(this);
+	if (Director && HasAuthority())
 	{
-		Beam->SetVisibility(false);
+		Director->AlertAround(GetActorLocation(), 5000.0f);
+	}
+}
+
+void ABKCar::ServerHorn_Implementation()
+{
+	MulticastHorn();
+}
+
+/** Five gears of sound */
+void ABKCar::Hum(float Along, float Gas, float DT)
+{
+	if (Engine->IsPlaying())
+	{
+		const float Part = FMath::Abs(Along) / (FBKBody::Get(Body).Top / 0.036f) * 5.0f;
+		const float Gear = FMath::Frac(Part);
+		Engine->SetPitchMultiplier(FMath::FInterpTo(Engine->PitchMultiplier, (Body == 10 ? 1.4f : 0.75f) + 0.55f * Gear + 0.12f * FMath::Min(Part, 4.0f) + (Gas != 0.0f ? 0.2f : 0.0f), DT, 6.0f));
+		Engine->SetVolumeMultiplier(Body == 10 ? 0.16f : 0.42f + 0.25f * FMath::Abs(Gas));
 	}
 }
 
@@ -237,19 +433,43 @@ void ABKCar::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	const float DT = FMath::Min(DeltaSeconds, 0.05f);
-	Steer(DT);
+	const double Now = GetWorld()->GetTimeSeconds();
+	const bool bMine = IsMine();
+	if (bMine)
+	{
+		Steer(DT);
+	}
+	else
+	{
+		Follow(DT);
+	}
 	Feel(DT);
 	RunOver();
-	if (!Driver.IsValid() && Velocity.Size() < 6.0f && FMath::Abs(Fall) < 1.0f)
+	if (bMine && Now >= NextReport)
+	{
+		NextReport = Now + 0.05;
+		Report();
+		if (!HasAuthority())
+		{
+			ServerDrive(Drive);
+		}
+	}
+	if (!GetDriver() && Velocity.Size() < 6.0f && FMath::Abs(Fall) < 1.0f && (HasAuthority() || Now > HeardAt + 1.5))
 	{
 		SetActorTickEnabled(false);
+		if (HasAuthority() && !Crew.ContainsByPredicate([](const AActor* It) { return IsValid(It); }))
+		{
+			Report();
+			ForceNetUpdate();
+			SetNetDormancy(DORM_DormantAll);
+		}
 	}
 }
 
 void ABKCar::Steer(float DT)
 {
 	const FBKBody& B = FBKBody::Get(Body);
-	ABKHero* Hero = Driver.Get();
+	ABKHero* Hero = GetDriver();
 	const APlayerController* PC = Hero ? Cast<APlayerController>(Hero->GetController()) : nullptr;
 	const double Now = GetWorld()->GetTimeSeconds();
 	float Gas = 0.0f, Want = 0.0f;
@@ -280,18 +500,10 @@ void ABKCar::Steer(float DT)
 			const float Back = FVector::DotProduct(Velocity, FRotator(0.0f, Yaw, 0.0f).Vector()) < -150.0f ? 180.0f : 0.0f;
 			Hero->GetController()->SetControlRotation(FMath::RInterpTo(Look, FRotator(bInside ? -3.0f : -11.0f, Yaw + Back, 0.0f), DT, 2.6f));
 		}
-		if (PC->WasInputKeyJustPressed(EKeys::V))
-		{
-			bInside = !bInside;
-		}
 		if (PC->WasInputKeyJustPressed(EKeys::H) && Now > NextHorn)
 		{
 			NextHorn = Now + 0.6;
-			BKAsset::Play(this, TEXT("Horn"), GetActorLocation(), 1.0f, B.Mass > 1.2f ? 0.88f : 1.08f, 9000.0f);
-			if (ABKDirector* Director = ABKDirector::Get(this))
-			{
-				Director->AlertAround(GetActorLocation(), 5000.0f);
-			}
+			ServerHorn();
 		}
 	}
 
@@ -408,14 +620,7 @@ void ABKCar::Steer(float DT)
 			Fx->Puff(GetActorLocation() + NewAhead * B.Length * 42.0f + FVector(0, 0, 20), FLinearColor(0.05f, 0.05f, 0.05f, 0.5f), 18.0f, 70.0f, 1.3f, FVector(0, 0, 130) + Velocity * 0.4f);
 		}
 	}
-	if (Engine->IsPlaying())
-	{
-		// five gears of sound
-		const float Part = FMath::Abs(Along) / Top * 5.0f;
-		const float Gear = FMath::Frac(Part);
-		Engine->SetPitchMultiplier(FMath::FInterpTo(Engine->PitchMultiplier, (Body == 10 ? 1.4f : 0.75f) + 0.55f * Gear + 0.12f * FMath::Min(Part, 4.0f) + (Gas != 0.0f ? 0.2f : 0.0f), DT, 6.0f));
-		Engine->SetVolumeMultiplier(Body == 10 ? 0.16f : 0.42f + 0.25f * FMath::Abs(Gas));
-	}
+	Hum(Along, Gas, DT);
 }
 
 void ABKCar::Feel(float DT)
@@ -429,13 +634,12 @@ void ABKCar::Feel(float DT)
 	bool bAny = false;
 	float Sum = 0.0f;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKWheel), false, this);
-	if (Driver.IsValid())
+	for (const AActor* It : Crew)
 	{
-		Params.AddIgnoredActor(Driver.Get());
-	}
-	for (ABKFriend* It : Riders)
-	{
-		Params.AddIgnoredActor(It);
+		if (IsValid(It))
+		{
+			Params.AddIgnoredActor(It);
+		}
 	}
 	for (int32 i = 0; i < 4; ++i)
 	{
@@ -478,15 +682,19 @@ void ABKCar::Feel(float DT)
 	}
 }
 
+/** The host throws the bodies, the machine of the driver feels the blows */
 void ABKCar::RunOver()
 {
 	const float Speed = static_cast<float>(Velocity.Size2D());
 	ABKDirector* Director = ABKDirector::Get(this);
-	if (Speed < 220.0f || !Director)
+	const bool bMine = IsMine();
+	if (Speed < 220.0f || !Director || !(HasAuthority() || bMine))
 	{
 		return;
 	}
+	const double Now = GetWorld()->GetTimeSeconds();
 	const FBKBody& B = FBKBody::Get(Body);
+	ABKHero* Driver = GetDriver();
 	const TArray<ABKInfected*> Copy = Director->GetInfected();
 	for (ABKInfected* It : Copy)
 	{
@@ -495,30 +703,49 @@ void ABKCar::RunOver()
 			continue;
 		}
 		const FVector Local = FRotator(0.0f, Yaw, 0.0f).UnrotateVector(It->GetActorLocation() - GetActorLocation());
-		if (FMath::Abs(Local.X) < B.Length * 50.0f + 45.0f && FMath::Abs(Local.Y) < B.Width * 50.0f + 32.0f && FMath::Abs(Local.Z) < 190.0f)
+		if (FMath::Abs(Local.X) > B.Length * 50.0f + 45.0f || FMath::Abs(Local.Y) > B.Width * 50.0f + 32.0f || FMath::Abs(Local.Z) > 190.0f)
 		{
-			It->Knock(Velocity * 0.75f + FVector(0, 0, 260.0f), 2.2f, Speed * 0.17f, Driver.IsValid() ? static_cast<AActor*>(Driver.Get()) : this);
+			continue;
+		}
+		double& Last = Struck.FindOrAdd(It);
+		if (Now < Last + 0.35)
+		{
+			continue;
+		}
+		Last = Now;
+		if (HasAuthority())
+		{
+			It->Knock(Velocity * 0.75f + FVector(0, 0, 260.0f), 2.2f, Speed * 0.17f, Driver ? static_cast<AActor*>(Driver) : this);
+		}
+		BKAsset::Play(this, TEXT("Thud"), It->GetActorLocation(), 0.9f, FMath::FRandRange(0.85f, 1.15f), 5000.0f);
+		if (ABKFx* Fx = ABKFx::Get(this))
+		{
+			Fx->Impact(It->GetActorLocation(), -Velocity.GetSafeNormal(), true);
+		}
+		if (bMine)
+		{
 			Velocity *= It->GetInfectedType() == EBKInfectedType::Strong ? 0.86f : 0.94f;
 			Health = FMath::Max(0.0f, Health - 0.006f);
-			BKAsset::Play(this, TEXT("Thud"), It->GetActorLocation(), 0.9f, FMath::FRandRange(0.85f, 1.15f), 5000.0f);
-			if (ABKFx* Fx = ABKFx::Get(this))
-			{
-				Fx->Impact(It->GetActorLocation(), -Velocity.GetSafeNormal(), true);
-			}
-			if (Driver.IsValid())
+			if (Driver)
 			{
 				Driver->Shake(2.0f);
 			}
 		}
 	}
+	if (Struck.Num() > 60)
+	{
+		Struck.Reset();
+	}
 }
 
-void ABKCar::GetView(FMinimalViewInfo& Out, const FRotator& Look, float DT)
+void ABKCar::GetView(FMinimalViewInfo& Out, const FRotator& Look, float DT, int32 Place)
 {
 	const FBKBody& B = FBKBody::Get(Body);
 	if (bInside)
 	{
-		Out.Location = Sprung->GetComponentTransform().TransformPosition(FVector(B.Seat * 100.0f - 4.0f, -B.Width * 21.0f, B.Eye * 100.0f));
+		static const FVector2D Places[5] = { FVector2D(0, -1), FVector2D(0, 1), FVector2D(-1, -1), FVector2D(-1, 1), FVector2D(-1, 0) };
+		const FVector2D& Where = Places[FMath::Clamp(Place, 0, 4)];
+		Out.Location = Sprung->GetComponentTransform().TransformPosition(FVector(B.Seat * 100.0f - 4.0f + Where.X * 82.0f, Where.Y * B.Width * 21.0f, B.Eye * 100.0f));
 		Out.Rotation = Look;
 		Out.Rotation.Roll = Sprung->GetComponentRotation().Roll * 0.6f;
 		return;
@@ -528,9 +755,12 @@ void ABKCar::GetView(FMinimalViewInfo& Out, const FRotator& Look, float DT)
 	FVector Goal = Middle - Look.Vector() * Far + FVector(0, 0, 45);
 	FHitResult Hit;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKChase), false, this);
-	if (Driver.IsValid())
+	for (const AActor* It : Crew)
 	{
-		Params.AddIgnoredActor(Driver.Get());
+		if (IsValid(It))
+		{
+			Params.AddIgnoredActor(It);
+		}
 	}
 	if (GetWorld()->SweepSingleByChannel(Hit, Middle, Goal, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(16.0f), Params))
 	{
@@ -559,15 +789,16 @@ FVector ABKMetro::GetUsePoint() const
 
 FString ABKMetro::GetPrompt(const ABKHero* Hero) const
 {
-	return FString::Printf(TEXT("[E] Спуститься в метро: %s"), *Station);
+	return FString::Printf(TEXT("[E] Спуститься в метро: %s"), *BKStory::Place(Station));
 }
 
-void ABKMetro::Use(ABKHero* Hero)
+bool ABKMetro::UseHere(ABKHero* Hero)
 {
 	if (Hero)
 	{
 		Hero->OpenMetro(this);
 	}
+	return true;
 }
 
 TArray<ABKMetro*> ABKMetro::All(const UObject* World)
@@ -580,6 +811,6 @@ TArray<ABKMetro*> ABKMetro::All(const UObject* World)
 			Out.Add(*It);
 		}
 	}
-	Out.Sort([](const ABKMetro& A, const ABKMetro& B) { return A.Station < B.Station; });
+	Out.Sort([](const ABKMetro& A, const ABKMetro& B) { return BKStory::Place(A.Station) < BKStory::Place(B.Station); });
 	return Out;
 }

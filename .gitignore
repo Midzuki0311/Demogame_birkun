@@ -24,3 +24,10 @@ Content/Birkun/Cars10/Wreck/
 !Build/
 Build/*
 !Build/Windows/
+
+# skills of the assistant
+.claude/
+
+# NVIDIA DLSS: download it from developer.nvidia.com, the project works without it
+Plugins/DLSS/
+Plugins/StreamlineNGXCommon/

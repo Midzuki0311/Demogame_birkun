@@ -1,4 +1,4 @@
-// Bir kun: own animation
+﻿// Bir kun: own animation
 
 #include "BKAnim.h"
 

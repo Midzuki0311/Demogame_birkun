@@ -4,7 +4,9 @@
 
 #include "TimerManager.h"
 
+#include "BKAnim.h"
 #include "BKCampaign.h"
+#include "Net/UnrealNetwork.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
 #include "Components/DecalComponent.h"
@@ -24,11 +26,13 @@ const FBKGun& FBKGun::Get(int32 Id)
 	//                      name                          model                                  sound      slot mag res  rate   auto  pel dmg  hip   aim   kick  rel  zoom prc guard            rear            front           muzzle          magazine
 	static const FBKGun All[Num] = {
 		{ TEXT("Пистолет"),          TEXT("SM_WPN_Pistol"),   TEXT("Pistol"),  1, 15, -1,  0.13f, false, 1, 26.0f, 1.3f, 0.35f, 0.55f, 1.5f, 62.0f, 1, V(0, 5.5, 1),  V(0, -1.6, 9.65), V(0, 17.3, 9.8), V(0, 18.6, 8.1), V(0, -1.5, -5) },
-		{ TEXT("Пистолет-пулемёт"),  TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/SMG11/SM_SMG11_Y"),      TEXT("Smg"),     0, 40, 400, 0.072f, true, 1, 21.0f, 2.2f, 0.7f, 0.30f, 1.9f, 60.0f, 1, V(0, 9.5, 1.2), V(0, -2.6, 12.0), V(0, 14.0, 11.7), V(0, 20, 8.0), V(0, 0, -12) },
+		{ TEXT("Пистолет-пулемёт"),  TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/SMG11/SM_SMG11_Nostock_Y"),      TEXT("Smg"),     0, 40, 400, 0.072f, true, 1, 21.0f, 2.2f, 0.7f, 0.30f, 1.9f, 60.0f, 1, V(0, 9.5, 1.2), V(0, -2.6, 12.0), V(0, 14.0, 11.7), V(0, 20, 8.0), V(0, 0, -12) },
 		{ TEXT("Автомат"),           TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/Ka47/SM_KA47"),  TEXT("Carbine"), 0, 30, 270, 0.1f, true, 1, 36.0f, 1.9f, 0.4f, 0.55f, 2.3f, 52.0f, 2, V(0, 31, 4.8),  V(0, 22.0, 13.3), V(0, 59.0, 13.6), V(0, 62.5, 7.8), V(0, 20, -5) },
 		{ TEXT("Дробовик"),          TEXT("SM_WPN_Shotgun"),  TEXT("Shotgun"), 0, 8, 64, 0.62f, false, 9, 17.0f, 4.2f, 3.0f, 2.0f, 2.6f, 60.0f, 2, V(0, 33, -1.0), V(0, 8, 6.2),   V(0, 60, 6.6),   V(0, 62, 4.0), V(0, 10, -3) },
 		{ TEXT("Винтовка"),          TEXT("SM_WPN_Rifle"),    TEXT("Rifle"),   0, 10, 120, 0.42f, false, 1, 110.0f, 2.6f, 0.05f, 1.9f, 2.7f, 26.0f, 4, V(0, 29, 1.6), V(0, 8.3, 8.0), V(0, 17.6, 8.0), V(0, 88, 5.7), V(0, 13, -5) },
 		{ TEXT("Гранатомёт"),        TEXT("SM_WPN_Launcher"), TEXT("Launcher"), 0, 1, 14, 0.9f, false, 1, 0.0f, 1.5f, 0.5f, 3.0f, 2.4f, 58.0f, 1, V(0, 13, -2.4), V(0, 11, 7.0),  V(0, 30.6, 7.7), V(0, 33, 2.2), V(0, 4, 0) },
+		{ TEXT("Штурмовая винтовка"), TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/AR4/SM_AR4"),  TEXT("Assault"), 0, 30, 300, 0.082f, true, 1, 31.0f, 1.7f, 0.25f, 0.42f, 2.2f, 48.0f, 2, V(0, 30, 6.6),  V(0, 3.4, 17.0), V(0, 42.0, 17.0), V(0, 60.5, 10.6), V(0, 15, -3) },
+		{ TEXT("Бесшумный автомат"), TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/KA_Val/SM_KA_Val_Y"),  TEXT("Quiet"), 0, 20, 160, 0.095f, true, 1, 44.0f, 1.6f, 0.2f, 0.38f, 2.4f, 48.0f, 2, V(0, 26, 5.2),  V(0, 29.5, 13.0), V(0, 63.0, 13.1), V(0, 65.5, 8.9), V(0, 17, -3) },
 	};
 	// everything but the pistol was measured from the top of its grip, the meshes start in the middle of the palm
 	static const TArray<FBKGun> Real = []()
@@ -45,6 +49,14 @@ const FBKGun& FBKGun::Get(int32 Id)
 		return Out;
 	}();
 	return Real[FMath::Clamp(Id, 0, Num - 1)];
+}
+
+void FBKGun::Seat(USceneComponent* Thing, const FBKGun* Gun)
+{
+	const FTransform Hand = Thing->GetAttachSocketName() == TEXT("hand_r") ? UBKAnim::Grip() : FTransform::Identity;
+	const FVector Scale = Thing->GetRelativeScale3D();
+	Thing->SetRelativeTransform(FTransform(Gun ? Gun->Base() : FVector::ZeroVector) * Hand);
+	Thing->SetRelativeScale3D(Scale);
 }
 
 namespace BKAsset
@@ -372,6 +384,11 @@ void ABKFx::Tick(float DeltaSeconds)
 ABKPickup::ABKPickup()
 {
 	PrimaryActorTick.bCanEverTick = false;
+	bReplicates = true;
+	SetReplicatingMovement(true);
+	SetNetUpdateFrequency(8.0f);
+	SetMinNetUpdateFrequency(1.0f);
+	SetNetCullDistanceSquared(FMath::Square(9000.0f));
 	Box = CreateDefaultSubobject<UBoxComponent>(TEXT("Box"));
 	RootComponent = Box;
 	Box->SetBoxExtent(FVector(6.0f, 30.0f, 6.0f));
@@ -418,6 +435,17 @@ void ABKPickup::Show()
 	}
 }
 
+void ABKPickup::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ABKPickup, Item);
+}
+
+void ABKPickup::OnRep_Item()
+{
+	Show();
+}
+
 void ABKPickup::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
@@ -428,7 +456,7 @@ void ABKPickup::BeginPlay()
 {
 	Super::BeginPlay();
 	Show();
-	if (Mag < 0 && Reserve < 0)
+	if (HasAuthority() && Mag < 0 && Reserve < 0)
 	{
 		// a thing of the level: it drops from a hand height and lies the way it falls
 		const bool bLong = static_cast<int32>(Item) < FBKGun::Num;
@@ -437,6 +465,10 @@ void ABKPickup::BeginPlay()
 		SetActorLocationAndRotation(GetActorLocation() + FVector(0, 0, 14.0f), Turn, false, nullptr, ETeleportType::TeleportPhysics);
 		Box->SetSimulatePhysics(true);
 		GetWorldTimerManager().SetTimer(Rest, this, &ABKPickup::Settle, FMath::FRandRange(3.0f, 4.0f), false);
+	}
+	else if (HasAuthority())
+	{
+		SetLifeSpan(240.0f);
 	}
 }
 
@@ -471,11 +503,19 @@ FString ABKPickup::GetPrompt(const ABKHero* Hero) const
 	return FString::Printf(TEXT("[E] %s"), ItemName(Item));
 }
 
+/** The player himself knows whether he needs it */
+bool ABKPickup::UseHere(ABKHero* Hero)
+{
+	return !Hero || !Hero->Wants(this);
+}
+
+/** The host gives it to the first who has asked */
 void ABKPickup::Use(ABKHero* Hero)
 {
-	if (Hero && Hero->TakeItem(this))
+	if (Hero && bReady && Item != EBKItem::Ammo)
 	{
 		bReady = false;
+		Hero->ClientGot(Item, Mag, Reserve);
 		Destroy();
 	}
 }
@@ -485,16 +525,31 @@ void ABKPickup::Use(ABKHero* Hero)
 ABKGrenade::ABKGrenade()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
 	Model = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Model"));
 	RootComponent = Model;
 	Model->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
+void ABKGrenade::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(ABKGrenade, First, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(ABKGrenade, bContact, COND_InitialOnly);
+}
+
 void ABKGrenade::Launch(const FVector& Velocity, bool bInContact)
 {
-	Model->SetStaticMesh(BKAsset::Mesh(TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67")));
-	Speed = Velocity;
+	First = Velocity;
 	bContact = bInContact;
+}
+
+/** Flies the same way on every machine, only the host decides about the harm */
+void ABKGrenade::BeginPlay()
+{
+	Super::BeginPlay();
+	Model->SetStaticMesh(BKAsset::Mesh(TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67")));
+	Speed = First;
 	Fuse = bContact ? 6.0f : 2.4f;
 }
 
@@ -504,8 +559,7 @@ void ABKGrenade::Tick(float DeltaSeconds)
 	Fuse -= DeltaSeconds;
 	if (Fuse <= 0.0f)
 	{
-		Explode(GetWorld(), GetActorLocation(), GetOwner(), 620.0f, 260.0f);
-		Destroy();
+		Burst(GetActorLocation(), 620.0f, 260.0f);
 		return;
 	}
 	Speed.Z -= 980.0f * DeltaSeconds;
@@ -525,8 +579,7 @@ void ABKGrenade::Tick(float DeltaSeconds)
 	{
 		if (bContact)
 		{
-			Explode(GetWorld(), Hit.Location, GetOwner(), 560.0f, 300.0f);
-			Destroy();
+			Burst(Hit.Location, 560.0f, 300.0f);
 			return;
 		}
 		To = Hit.Location + Hit.Normal * 0.5f;
@@ -545,19 +598,26 @@ void ABKGrenade::Tick(float DeltaSeconds)
 	AddActorLocalRotation(FRotator(Speed.Size() * 0.9f * DeltaSeconds, 0.0f, Speed.Size() * 0.5f * DeltaSeconds));
 }
 
+void ABKGrenade::Burst(const FVector& At, float Radius, float Damage)
+{
+	SetActorTickEnabled(false);
+	SetActorHiddenInGame(true);
+	if (HasAuthority())
+	{
+		Explode(GetWorld(), At, GetOwner(), Radius, Damage);
+		SetLifeSpan(0.5f);
+	}
+}
+
 void ABKGrenade::Explode(UWorld* World, const FVector& At, AActor* Causer, float Radius, float Damage)
 {
 	if (!World)
 	{
 		return;
 	}
-	if (ABKFx* Fx = ABKFx::Get(World))
-	{
-		Fx->Blast(At);
-	}
-	BKAsset::Play(World, TEXT("Blast"), At, 1.0f, FMath::FRandRange(0.92f, 1.06f), 16000.0f);
 	if (ABKDirector* Director = ABKDirector::Get(World))
 	{
+		Director->MulticastBlast(At);
 		const TArray<ABKInfected*> Copy = Director->GetInfected();
 		for (ABKInfected* It : Copy)
 		{
@@ -574,10 +634,6 @@ void ABKGrenade::Explode(UWorld* World, const FVector& At, AActor* Causer, float
 			}
 		}
 		Director->AlertAround(At, 6000.0f);
-		if (ABKHero* Hero = Director->GetHero())
-		{
-			Hero->Shake(FMath::GetMappedRangeValueClamped(FVector2D(300.0, 2600.0), FVector2D(9.0, 0.0), FVector::Dist(Hero->GetActorLocation(), At)));
-		}
 	}
 }
 

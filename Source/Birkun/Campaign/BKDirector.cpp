@@ -1,0 +1,740 @@
+﻿// Bir kun: runs the campaign. The host thinks for everybody, the others only see the result
+
+#include "BKCampaign.h"
+
+#include "BKNet.h"
+#include "BKRide.h"
+#include "BKTest.h"
+#include "Camera/CameraActor.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "NavigationSystem.h"
+#include "Net/UnrealNetwork.h"
+
+namespace BK
+{
+	bool OnNav(const UWorld* World, const FVector& At);
+}
+
+// ---------------------------------------------------------------- Director
+
+static TWeakObjectPtr<ABKDirector> GBKDirector;
+
+ABKDirector::ABKDirector()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickInterval = 0.2f;
+	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	bReplicates = true;
+	bAlwaysRelevant = true;
+	SetNetUpdateFrequency(10.0f);
+}
+
+void ABKDirector::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ABKDirector, Objective);
+	DOREPLIFETIME(ABKDirector, ObjectiveLocation);
+	DOREPLIFETIME(ABKDirector, Countdown);
+	DOREPLIFETIME(ABKDirector, bFinale);
+	DOREPLIFETIME(ABKDirector, bVictory);
+	DOREPLIFETIME(ABKDirector, Kills);
+}
+
+bool ABKDirector::IsShared() const
+{
+	return GetNetMode() != NM_Standalone;
+}
+
+void ABKDirector::Forget(AActor* It)
+{
+	Infected.Remove(Cast<ABKInfected>(It));
+	Friends.Remove(Cast<ABKFriend>(It));
+	Heroes.Remove(Cast<ABKHero>(It));
+}
+
+void ABKDirector::EndPlay(const EEndPlayReason::Type Why)
+{
+	BKLan::Stop();
+	Super::EndPlay(Why);
+}
+
+ABKDirector* ABKDirector::Get(const UObject* WorldContext)
+{
+	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	if (GBKDirector.IsValid() && GBKDirector->GetWorld() == World)
+	{
+		return GBKDirector.Get();
+	}
+	if (World)
+	{
+		for (TActorIterator<ABKDirector> It(World); It; ++It)
+		{
+			GBKDirector = *It;
+			return *It;
+		}
+	}
+	return nullptr;
+}
+
+void ABKDirector::BeginPlay()
+{
+	Super::BeginPlay();
+	MaxAlive = FMath::Min(MaxAlive, 20);	// every one of them is a heavy scanned person
+	GBKDirector = this;
+	// those who came before the director
+	for (TActorIterator<ABKHero> It(GetWorld()); It; ++It) { Enlist(*It); }
+	for (TActorIterator<ABKFriend> It(GetWorld()); It; ++It) { Enlist(*It); }
+	for (TActorIterator<ABKInfected> It(GetWorld()); It; ++It) { Enlist(*It); }
+	BKLan::Watch();
+	const double Now = GetWorld()->GetTimeSeconds();
+	NextHorde = Now + 50.0;
+	NextSpecial = Now + 35.0;
+	NextAmbient = Now + 1.0;
+
+	Boot();
+	ABKTest::Start(GetWorld());
+}
+
+void ABKDirector::Say(const FString& InText, float Seconds)
+{
+	MulticastSay(InText, Seconds);
+}
+
+void ABKDirector::MulticastSay_Implementation(const FString& InText, float Seconds)
+{
+	Message = InText;
+	MessageUntil = GetWorld()->GetRealTimeSeconds() + Seconds;
+}
+
+void ABKDirector::MulticastTalk_Implementation(const FString& Who, const FString& InText)
+{
+	Lines.Add({ Who, InText });
+}
+
+void ABKDirector::MulticastSound_Implementation(const FString& Name, FVector_NetQuantize At, float Volume, float Pitch, float Range)
+{
+	BKAsset::Play(this, *Name, At, Volume, Pitch, Range);
+}
+
+void ABKDirector::MulticastBlast_Implementation(FVector_NetQuantize At)
+{
+	if (ABKFx* Fx = ABKFx::Get(this))
+	{
+		Fx->Blast(At);
+	}
+	BKAsset::Play(this, TEXT("Blast"), At, 1.0f, FMath::FRandRange(0.92f, 1.06f), 16000.0f);
+	if (Hero.IsValid())
+	{
+		Hero->Shake(FMath::GetMappedRangeValueClamped(FVector2D(300.0, 2600.0), FVector2D(9.0, 0.0), FVector::Dist(Hero->GetActorLocation(), At)));
+	}
+}
+
+void ABKDirector::MulticastEnding_Implementation()
+{
+	Open(EBKScreen::Ending);
+}
+
+FString ABKDirector::GetObjective() const
+{
+	if (Countdown >= 0)
+	{
+		return FString::Printf(TEXT("%s: %d сек"), *Objective, Countdown);
+	}
+	if (Objective.IsEmpty() || bVictory || !Hero.IsValid() || ObjectiveLocation.IsZero())
+	{
+		return Objective;
+	}
+	return FString::Printf(TEXT("%s: %d м"), *Objective, FMath::RoundToInt32(FVector::Dist2D(Hero->GetActorLocation(), ObjectiveLocation) / 100.0f));
+}
+
+/** Friends who are not taken by players go by themselves */
+void ABKDirector::SpawnFriends()
+{
+	const ABKHero* Near = nullptr;
+	for (const ABKHero* It : Heroes)
+	{
+		if (IsValid(It) && It->IsUp() && !It->IsFlying() && !It->GetCar())
+		{
+			Near = It;
+			break;
+		}
+	}
+	if (!Near)
+	{
+		return;
+	}
+	bFriendsCame = true;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const EBKFriend Who = static_cast<EBKFriend>(i);
+		const bool bTaken = Heroes.ContainsByPredicate([i](const ABKHero* It) { return IsValid(It) && It->GetPerson() == i + 1; }) || Friends.ContainsByPredicate([Who](const ABKFriend* It) { return IsValid(It) && It->GetWho() == Who; });
+		if (bTaken)
+		{
+			continue;
+		}
+		const FVector Side = Near->GetActorRightVector() * (i % 2 ? 90.0f : -90.0f) - Near->GetActorForwardVector() * (30.0f + 90.0f * (i / 2));
+		const FTransform Spot(Near->GetActorRotation(), Near->GetActorLocation() + Side);
+		if (ABKFriend* Friend = GetWorld()->SpawnActorDeferred<ABKFriend>(ABKFriend::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn))
+		{
+			Friend->Setup(Who);
+			Friend->FinishSpawning(Spot);
+			Friend->SpawnDefaultController();
+			Friends.AddUnique(Friend);
+		}
+	}
+}
+
+/** Every new player becomes one of the friends and appears near the others */
+void ABKDirector::Welcome()
+{
+	for (ABKHero* It : Heroes)
+	{
+		if (!IsValid(It) || It->GetPerson() >= 0 || !It->GetController())
+		{
+			continue;
+		}
+		int32 Free = 0;
+		while (Free < 4 && Heroes.ContainsByPredicate([Free](const ABKHero* Other) { return IsValid(Other) && Other->GetPerson() == Free; }))
+		{
+			++Free;
+		}
+		It->SetPerson(Free);
+		const ABKHero* Old = nullptr;
+		for (const ABKHero* Other : Heroes)
+		{
+			if (IsValid(Other) && Other != It && Other->GetPerson() >= 0 && Other->IsUp() && !Other->IsFlying())
+			{
+				Old = Other;
+				break;
+			}
+		}
+		// the friend who went by himself gives his place to the player
+		FVector At = Old ? Old->GetActorLocation() - Old->GetActorForwardVector() * 120.0f + FVector(0, 0, 20) : FVector::ZeroVector;
+		const TArray<ABKFriend*> Copy = Friends;
+		for (ABKFriend* Bot : Copy)
+		{
+			if (IsValid(Bot) && static_cast<int32>(Bot->GetWho()) + 1 == Free)
+			{
+				if (!Bot->IsRiding() && !Bot->IsDown())
+				{
+					At = Bot->GetActorLocation() + FVector(0, 0, 10);
+				}
+				Friends.Remove(Bot);
+				Bot->Destroy();
+			}
+		}
+		if (At.IsZero() && NextCheckpoint > 1 && Checkpoints.IsValidIndex(NextCheckpoint - 1))
+		{
+			At = Checkpoints[NextCheckpoint - 1] + FVector(0, 0, 110);
+		}
+		if (!At.IsZero())
+		{
+			It->Place(At, It->GetActorRotation().Yaw);
+		}
+		if (IsShared() && Heroes.Num() > 1)
+		{
+			Say(FString::Printf(TEXT("%s теперь с нами"), *It->GetNick()), 4.0f);
+		}
+	}
+}
+
+void ABKDirector::Farewell(ABKHero* Who)
+{
+	if (IsValid(Who))
+	{
+		if (Who->GetCar())
+		{
+			Who->GetCar()->Leave(Who);
+		}
+		Say(FString::Printf(TEXT("%s вышел из игры"), *Who->GetNick()), 4.0f);
+		Heroes.Remove(Who);
+	}
+	bFriendsCame = false;	// his friend comes back
+}
+
+bool ABKDirector::FindSpawnPoint(float MinDistance, float MaxDistance, FVector& Out) const
+{
+	UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	TArray<const ABKHero*, TInlineAllocator<5>> Eyes;
+	for (const ABKHero* It : Heroes)
+	{
+		if (IsValid(It) && !It->IsDead() && !It->IsFlying())
+		{
+			Eyes.Add(It);
+		}
+	}
+	if (Eyes.IsEmpty() && Heroes.Num() && IsValid(Heroes[0]))
+	{
+		Eyes.Add(Heroes[0]);	// the street behind the menu
+	}
+	if (!Nav || Eyes.IsEmpty())
+	{
+		return false;
+	}
+	const ABKHero* Focus = Eyes[FMath::RandRange(0, Eyes.Num() - 1)];
+	const FVector Origin = Focus->GetActorLocation();
+	const float ToObjective = (ObjectiveLocation - Origin).Rotation().Yaw;
+	const bool bWild = !BK::OnNav(GetWorld(), Origin);
+	const float Feet = static_cast<float>(Origin.Z) - 96.0f;
+
+	for (int32 i = 0; i < 24; ++i)
+	{
+		// more often ahead of the team than behind it
+		const float Yaw = FMath::FRand() < 0.6f ? ToObjective + FMath::FRandRange(-70.0f, 70.0f) : FMath::FRandRange(0.0f, 360.0f);
+		const float Distance = FMath::FRandRange(MinDistance, MaxDistance);
+		FVector Candidate = Origin + FRotator(0.0f, Yaw, 0.0f).Vector() * Distance;
+		Candidate.Z = 20.0f;
+
+		FNavLocation Point;
+		if (bWild)
+		{
+			// the rest of the city has no navigation mesh: any open ground is good
+			FHitResult Floor;
+			FCollisionQueryParams Down(SCENE_QUERY_STAT(BKFloor), false, Focus);
+			const FVector Top(Candidate.X, Candidate.Y, Feet + 6000.0f);
+			if (!GetWorld()->LineTraceSingleByChannel(Floor, Top, Top - FVector(0, 0, 6500), ECC_Visibility, Down) || FMath::Abs(Floor.ImpactPoint.Z - Feet) > 180.0f)
+			{
+				continue;
+			}
+			Point.Location = Floor.ImpactPoint;
+		}
+		else if (!Nav->ProjectPointToNavigation(Candidate, Point, FVector(250.0f, 250.0f, 200.0f)))
+		{
+			continue;
+		}
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSpawn), false, Focus);
+		// a roof above means the point is inside a building
+		if (GetWorld()->LineTraceTestByChannel(Point.Location + FVector(0, 0, 30000), Point.Location + FVector(0, 0, 260), ECC_Visibility, Params))
+		{
+			continue;
+		}
+		const FVector Head = Point.Location + FVector(0, 0, 150);
+		bool bUnseen = true, bClose = false;
+		for (const ABKHero* It : Eyes)
+		{
+			const FVector EyeAt = It->GetActorLocation() + FVector(0, 0, 60);
+			bClose |= FVector::Dist(EyeAt, Head) < MinDistance * 0.7f;
+			const bool bBehind = FVector::DotProduct((Head - EyeAt).GetSafeNormal(), It->GetBaseAimRotation().Vector()) < 0.25f;
+			bUnseen &= bBehind || GetWorld()->LineTraceTestByChannel(EyeAt, Head, ECC_Visibility, Params);
+		}
+		if (bClose)
+		{
+			continue;
+		}
+		// never appear in front of the player, unless far away
+		if (bUnseen || (i > 12 && Distance > 3500.0f))
+		{
+			Out = Point.Location;
+			return true;
+		}
+	}
+	return false;
+}
+
+ABKInfected* ABKDirector::SpawnInfected(EBKInfectedType InType, bool bHunting, float MinDistance, float MaxDistance)
+{
+	FVector Point;
+	if (Infected.Num() >= MaxAlive || !FindSpawnPoint(MinDistance, MaxDistance, Point))
+	{
+		return nullptr;
+	}
+	const FTransform Spot(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Point + FVector(0, 0, 100.0f));
+	ABKInfected* New = GetWorld()->SpawnActorDeferred<ABKInfected>(ABKInfected::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+	if (New)
+	{
+		New->Setup(InType, bHunting);
+		New->FinishSpawning(Spot);
+		if (!New->GetController())
+		{
+			New->SpawnDefaultController();
+		}
+		Infected.AddUnique(New);
+	}
+	return New;
+}
+
+void ABKDirector::OnInfectedDied(ABKInfected* Who)
+{
+	++Kills;
+	Infected.Remove(Who);
+	Bodies.RemoveAll([](const TWeakObjectPtr<ABKInfected>& It) { return !It.IsValid(); });
+	Bodies.Add(Who);
+	if (Bodies.Num() > 22)
+	{
+		Bodies[0]->Destroy();
+		Bodies.RemoveAt(0);
+	}
+}
+
+void ABKDirector::AlertAround(const FVector& Location, float Radius)
+{
+	for (ABKInfected* It : Infected)
+	{
+		if (IsValid(It) && FVector::DistSquared(It->GetActorLocation(), Location) < FMath::Square(Radius))
+		{
+			It->Alert();
+		}
+	}
+}
+
+void ABKDirector::ClearFar(float Distance)
+{
+	const TArray<ABKInfected*> Copy = Infected;
+	for (ABKInfected* It : Copy)
+	{
+		bool bNear = false;
+		for (const ABKHero* Player : Heroes)
+		{
+			bNear |= IsValid(Player) && IsValid(It) && FVector::Dist2D(It->GetActorLocation(), Player->GetActorLocation()) < Distance;
+		}
+		if (IsValid(It) && !bNear)
+		{
+			Infected.Remove(It);
+			It->Destroy();
+		}
+	}
+}
+
+/** Is there anybody who can still raise the others? */
+bool ABKDirector::TeamStands() const
+{
+	return Heroes.ContainsByPredicate([](const ABKHero* It) { return IsValid(It) && It->IsUp(); }) || Friends.ContainsByPredicate([](const ABKFriend* It) { return IsValid(It) && !It->IsDown(); });
+}
+
+void ABKDirector::UpdateProgress()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+
+	if (bFinale)
+	{
+		const int32 Left = FMath::Max(0, FMath::CeilToInt32(FinaleEnd - Now));
+		Objective = BKStory::Word(TEXT("Цель ворота"), TEXT("Ворота метро открываются"));
+		Countdown = Left;
+		if (Wave == 0 && Left < FinaleSeconds * 0.55f)
+		{
+			Wave = 1;
+			HordeLeft += 8;
+			for (int32 i = 0; i < 4; ++i)
+			{
+				SpawnInfected(i == 0 ? EBKInfectedType::Strong : EBKInfectedType::Runner, true, 2000.0f, 6000.0f);
+			}
+			TalkAt(100);
+		}
+		if (Wave == 1 && Left < 25)
+		{
+			Wave = 2;
+			TalkAt(101);
+		}
+		if (Left <= 0)
+		{
+			bFinale = false;
+			bVictory = true;
+			EndingAt = GetWorld()->GetRealTimeSeconds() + 5.0;
+			HordeLeft = 0;
+			Countdown = -1;
+			Objective = BKStory::Word(TEXT("Цель вниз"), TEXT("Все в метро!"));
+			Say(BKStory::Word(TEXT("Ворота открыты"), TEXT("Ворота открыты! Все вниз!")), 6.0f);
+			Save->Place = 1;
+			Save->Write();
+			const TArray<ABKInfected*> Copy = Infected;
+			for (ABKInfected* It : Copy)
+			{
+				if (IsValid(It))
+				{
+					It->Stun(999.0f);
+				}
+			}
+		}
+		return;
+	}
+
+	if (!Checkpoints.IsValidIndex(NextCheckpoint))
+	{
+		return;
+	}
+	ObjectiveLocation = Checkpoints[NextCheckpoint];
+	Countdown = -1;
+	float Distance = 1.0e9f;
+	for (const ABKHero* It : Heroes)
+	{
+		if (IsValid(It) && It->IsUp() && !It->IsFlying())
+		{
+			Distance = FMath::Min(Distance, static_cast<float>(FVector::Dist2D(It->GetActorLocation(), ObjectiveLocation)));
+		}
+	}
+	const bool bLast = NextCheckpoint == Checkpoints.Num() - 1;
+	Objective = bLast ? BKStory::Word(TEXT("Цель метро"), TEXT("Дойдите до метро")) : BKStory::Word(FString::Printf(TEXT("Убежище %d"), NextCheckpoint), TEXT("Дойдите до убежища"));
+
+	if (Distance < 700.0f)
+	{
+		++NextCheckpoint;
+		for (ABKHero* It : Heroes)
+		{
+			if (IsValid(It) && It->IsUp())
+			{
+				It->Heal(1000.0f);
+			}
+			else if (IsValid(It))
+			{
+				It->Return(ObjectiveLocation + FVector(0, 0, 110), It->GetActorRotation().Yaw, 0.6f);
+			}
+		}
+		for (ABKFriend* It : Friends)
+		{
+			if (IsValid(It))
+			{
+				It->Heal(1000.0f);
+			}
+		}
+		HordeLeft = 0;
+		if (bLast)
+		{
+			bFinale = true;
+			Wave = 0;
+			FinaleEnd = Now + FinaleSeconds;
+			NextHorde = Now + 4.0;
+			Say(BKStory::Word(TEXT("Финал"), TEXT("Держите площадь!")), 5.0f);
+			TalkAt(NextCheckpoint - 1);
+		}
+		else
+		{
+			NextHorde = Now + 45.0;
+			NextSpecial = Now + 30.0;
+			Say(BKStory::Word(FString::Printf(TEXT("Глава %d"), NextCheckpoint), TEXT("Убежище")) + TEXT(". Игра сохранена"));
+			TalkAt(NextCheckpoint - 1);
+			Save->Place = NextCheckpoint;
+			Save->Write();
+		}
+	}
+}
+
+/** Everybody goes back to the last shelter */
+void ABKDirector::TeamReturn()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	WipedAt = 0.0;
+	if (bFinale)
+	{
+		// the last stand starts over
+		bFinale = false;
+		Countdown = -1;
+		NextCheckpoint = Checkpoints.Num() - 1;
+	}
+	const FVector Home = Checkpoints[FMath::Clamp(NextCheckpoint - 1, 0, Checkpoints.Num() - 1)];
+	int32 i = 0;
+	auto Spot = [&]() { const FVector At = Home + FVector(110.0f * (i % 3) - 110.0f, 110.0f * (i / 3), 110.0f); ++i; return At; };
+	for (ABKHero* It : Heroes)
+	{
+		if (IsValid(It) && !It->IsFlying())
+		{
+			if (It->GetCar())
+			{
+				It->GetCar()->Leave(It);
+			}
+			It->Return(Spot(), It->GetActorRotation().Yaw, 1.0f);
+		}
+	}
+	for (ABKFriend* It : Friends)
+	{
+		if (IsValid(It))
+		{
+			It->Raise();
+			It->SetActorLocation(Spot(), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+	// give the team a moment to breathe
+	const TArray<ABKInfected*> Left = Infected;
+	for (ABKInfected* It : Left)
+	{
+		if (IsValid(It) && FVector::Dist2D(It->GetActorLocation(), Home) < 4500.0f)
+		{
+			It->Destroy();
+		}
+	}
+	HordeLeft = 0;
+	NextHorde = Now + 40.0;
+	NextSpecial = Now + 35.0;
+	Say(TEXT("Вы вернулись к последнему убежищу"), 4.0f);
+}
+
+void ABKDirector::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	const double Real = FPlatformTime::Seconds();
+	if (Real >= NextReport)
+	{
+		if (ReportFrame > 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("BirKun: fps %.1f, infected %d, kills %d, checkpoint %d, hero hp %.0f%%, horde left %d"), (GFrameCounter - ReportFrame) / (10.0 + Real - NextReport), Infected.Num(), Kills, NextCheckpoint, Hero.IsValid() ? Hero->GetHPPercent() * 100.0f : 0.0f, HordeLeft);
+		}
+		NextReport = Real + 10.0;
+		ReportFrame = GFrameCounter;
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	Hero = Cast<ABKHero>(UGameplayStatics::GetPlayerPawn(this, 0));
+	Heroes.RemoveAll([](const ABKHero* It) { return !IsValid(It); });
+	Friends.RemoveAll([](const ABKFriend* It) { return !IsValid(It); });
+	Infected.RemoveAll([](const ABKInfected* It) { return !IsValid(It) || It->IsDead(); });
+	if (!HasAuthority())
+	{
+		return;		// the host thinks for everybody
+	}
+	Echoes.RemoveAll([](const TWeakObjectPtr<AActor>& It) { return !It.IsValid(); });
+	if (GetNetMode() == NM_ListenServer)
+	{
+		BKLan::Shout(BKLan::CleanName(Save->Nick), Heroes.Num(), GetWorld()->URL.Port);
+	}
+	Welcome();
+
+	Targets.Reset();
+	const bool bMenu = !IsShared() && (Screen == EBKScreen::Main || Screen == EBKScreen::Intro || Screen == EBKScreen::Net || Screen == EBKScreen::Wait || (Back == EBKScreen::Main && Screen != EBKScreen::None));
+	for (ABKHero* It : Heroes)
+	{
+		if (IsValid(It) && It->IsUp() && !It->IsFlying() && !It->IsBusy() && !bMenu)
+		{
+			Targets.Add(It);
+		}
+	}
+	for (ABKFriend* It : Friends)
+	{
+		if (IsValid(It) && !It->IsDown())
+		{
+			Targets.Add(It);
+		}
+	}
+	Targets.Append(Echoes);
+
+	if (Heroes.IsEmpty())
+	{
+		return;
+	}
+	if (bMenu || (Screen == EBKScreen::Ending && !IsShared()))
+	{
+		if (Now >= NextAmbient && Infected.Num() < 14)
+		{
+			NextAmbient = Now + 0.5;
+			SpawnInfected(EBKInfectedType::Common, false, 1200.0f, 6000.0f);
+		}
+		NextHorde = Now + 50.0;
+		NextSpecial = Now + 35.0;
+		return;
+	}
+	if (bTour && Hero.IsValid())
+	{
+		bTour = false;
+		Hero->SetFly(true);
+	}
+	if (!Heroes.ContainsByPredicate([](const ABKHero* It) { return IsValid(It) && !It->IsFlying(); }))
+	{
+		NextHorde = FMath::Max(NextHorde, Now + 15.0);
+		Objective = FString();
+		HordeLeft = 0;
+		return;
+	}
+	if (!bGreeted && Hero.IsValid() && !Hero->IsBusy())
+	{
+		bGreeted = true;
+		Say(BKStory::Word(FString::Printf(TEXT("Глава %d"), FMath::Max(1, NextCheckpoint)), TEXT("Глава 1")), 6.0f);
+		if (NextCheckpoint <= 1)
+		{
+			TalkAt(0);
+		}
+	}
+	if (!bFriendsCame)
+	{
+		SpawnFriends();
+	}
+	if (bVictory)
+	{
+		if (EndingAt > 0.0 && GetWorld()->GetRealTimeSeconds() >= EndingAt)
+		{
+			EndingAt = 0.0;
+			MulticastEnding();
+		}
+		return;
+	}
+
+	// the wounded and the dead
+	if (!TeamStands())
+	{
+		if (WipedAt <= 0.0)
+		{
+			WipedAt = Now;
+			Say(TEXT("Никто не устоял на ногах"), 4.0f);
+		}
+		else if (Now > WipedAt + 4.5)
+		{
+			TeamReturn();
+		}
+		return;
+	}
+	WipedAt = 0.0;
+	const TArray<ABKHero*> All = Heroes;
+	for (ABKHero* It : All)
+	{
+		if (!IsValid(It) || !It->IsDead())
+		{
+			continue;
+		}
+		ABKHero* Alive = BK::Closest(this, It->GetActorLocation());
+		if (Alive && Now > It->DeadAt + 12.0)
+		{
+			It->Return(Alive->GetActorLocation() - Alive->GetActorForwardVector() * 130.0f + FVector(0, 0, 30), Alive->GetActorRotation().Yaw, 0.5f);
+		}
+		else if (!Alive && Now > It->DeadAt + 5.0)
+		{
+			TeamReturn();
+			return;
+		}
+	}
+
+	UpdateProgress();
+	if (bVictory)
+	{
+		return;
+	}
+
+	// remove the ones left far behind
+	ClearFar(11000.0f);
+
+	// wandering infected around the route
+	if (Now >= NextAmbient)
+	{
+		NextAmbient = Now + 0.8;
+		if (Infected.Num() < 12)
+		{
+			SpawnInfected(EBKInfectedType::Common, false, 2500.0f, 7000.0f);
+		}
+	}
+
+	// hordes
+	if (Now >= NextHorde)
+	{
+		HordeLeft = (bFinale ? HordeSize + 4 : HordeSize) + 3 * (Heroes.Num() - 1);
+		NextHorde = Now + (bFinale ? 24.0 : FMath::FRandRange(60.0f, 85.0f));
+		if (!bFinale)
+		{
+			Say(BKStory::Word(TEXT("Орда"), TEXT("Слышите? Они идут!")), 3.5f);
+		}
+	}
+	for (int32 i = 0; i < 2 && HordeLeft > 0; ++i)
+	{
+		if (SpawnInfected(EBKInfectedType::Common, true, 2200.0f, 5000.0f))
+		{
+			--HordeLeft;
+		}
+	}
+
+	// special infected
+	if (Now >= NextSpecial)
+	{
+		NextSpecial = Now + FMath::FRandRange(38.0f, 55.0f);
+		SpawnInfected(FMath::RandBool() ? EBKInfectedType::Runner : EBKInfectedType::Strong, true, 2500.0f, 5500.0f);
+	}
+}
+

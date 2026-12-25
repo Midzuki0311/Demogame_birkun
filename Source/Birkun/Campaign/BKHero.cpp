@@ -1,7 +1,12 @@
-// Bir kun: Mirfayz. Movement, guns in the hands, abilities, cars and metro
+﻿// Bir kun: Mirfayz. Movement, guns in the hands, abilities, cars and metro
 
 #include "BKCampaign.h"
 
+#include "BKNet.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/SkeletalMesh.h"
+#include "GameFramework/PlayerState.h"
+#include "UObject/ConstructorHelpers.h"
 #include "BKAnim.h"
 #include "BKPeople.h"
 #include "BKGuns.h"
@@ -59,9 +64,44 @@ static void BKSpring(T& Value, T& Speed, float Stiff, float Damp, float DT)
 	Value += Speed * DT;
 }
 
-ABKHero::ABKHero()
+ABKHero::ABKHero(const FObjectInitializer& Init)
+	: Super(Init)
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicatingMovement(true);
+	SetNetUpdateFrequency(40.0f);
+	bAlwaysRelevant = true;
+	bUseControllerRotationYaw = true;
+	Tags.Add(FName("Player"));
+
+	static ConstructorHelpers::FObjectFinder<USkeletalMesh> Manny(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
+	GetCapsuleComponent()->InitCapsuleSize(34.0f, 96.0f);
+	GetMesh()->SetRelativeLocationAndRotation(FVector(0.0f, 0.0f, -96.0f), FRotator(0.0f, -90.0f, 0.0f));
+	GetMesh()->SetOwnerNoSee(true);
+	GetMesh()->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::WorldSpaceRepresentation;
+	GetMesh()->SetSkeletalMeshAsset(Manny.Object);
+	GetMesh()->SetAnimInstanceClass(UBKAnim::StaticClass());
+
+	// the eyes do not depend on the animation, the arms hang on the eyes
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Eyes"));
+	Camera->SetupAttachment(GetCapsuleComponent());
+	Camera->SetRelativeLocation(FVector(0.0f, 0.0f, 64.0f));
+	Camera->bUsePawnControlRotation = true;
+	Camera->bEnableFirstPersonFieldOfView = true;
+	Camera->bEnableFirstPersonScale = true;
+	Camera->FirstPersonFieldOfView = 70.0f;
+	Camera->FirstPersonScale = 0.6f;
+
+	ArmsMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Arms"));
+	ArmsMesh->SetupAttachment(Camera);
+	ArmsMesh->SetRelativeTransform(FTransform(FRotator(0.0f, -90.0f, 0.0f), FVector(0.0f, 0.0f, -160.0f)));
+	ArmsMesh->SetOnlyOwnerSee(true);
+	ArmsMesh->SetCastShadow(false);
+	ArmsMesh->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::FirstPerson;
+	ArmsMesh->SetCollisionProfileName(FName("NoCollision"));
+	ArmsMesh->SetSkeletalMeshAsset(Manny.Object);
+	ArmsMesh->SetAnimInstanceClass(UBKAnim::StaticClass());
 
 	HandModel = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HandModel"));
 	HandModel->SetupAttachment(GetFirstPersonMesh(), FName("HandGrip_R"));
@@ -112,6 +152,23 @@ ABKHero::ABKHero()
 	Move->JumpZVelocity = 440.0f;
 	Move->AirControl = 0.28f;
 	Move->MaxStepHeight = 45.0f;
+	Move->RotationRate = FRotator(0.0f, 600.0f, 0.0f);
+	Move->BrakingDecelerationFalling = 1500.0f;
+
+	// friends play together, nobody has to be caught cheating: the own player is right about his place
+	Move->bServerAcceptClientAuthoritativePosition = true;
+	Move->bIgnoreClientMovementErrorChecksAndCorrection = true;
+}
+
+void ABKHero::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ABKHero, Person);
+	DOREPLIFETIME(ABKHero, CurrentHP);
+	DOREPLIFETIME(ABKHero, Life);
+	DOREPLIFETIME(ABKHero, Bleed);
+	DOREPLIFETIME(ABKHero, Help);
+	DOREPLIFETIME_CONDITION(ABKHero, Show, COND_SkipOwner);
 }
 
 double ABKHero::RealTime() const
@@ -122,55 +179,73 @@ double ABKHero::RealTime() const
 void ABKHero::BeginPlay()
 {
 	Super::BeginPlay();
-
-	// numbers of the character blueprint are older than these
-	UCharacterMovementComponent* Move = GetCharacterMovement();
-	Move->MaxAcceleration = 1700.0f;
-	Move->BrakingDecelerationWalking = 1500.0f;
-	Move->GroundFriction = 6.5f;
-	Move->JumpZVelocity = 440.0f;
-	Move->AirControl = 0.28f;
-	Move->MaxStepHeight = 45.0f;
-	Move->NavAgentProps.bCanCrouch = true;
-	Move->SetCrouchedHalfHeight(62.0f);
-
-	// the eyes no longer depend on the animation, the arms hang on the eyes
-	UCameraComponent* Camera = GetFirstPersonCameraComponent();
-	Camera->AttachToComponent(GetCapsuleComponent(), FAttachmentTransformRules::KeepRelativeTransform);
-	Camera->SetRelativeLocationAndRotation(FVector(0.0f, 0.0f, 64.0f), FRotator::ZeroRotator);
-	Camera->bUsePawnControlRotation = true;
-	GetFirstPersonMesh()->AttachToComponent(Camera, FAttachmentTransformRules::KeepRelativeTransform);
-	GetFirstPersonMesh()->SetRelativeTransform(FTransform(FRotator(0.0f, -90.0f, 0.0f), FVector(0.0f, 0.0f, -160.0f)));
 	EyeHeight = 160.0f;
-
-	GetFirstPersonMesh()->SetAnimInstanceClass(UBKAnim::StaticClass());
-	GetMesh()->SetAnimInstanceClass(UBKAnim::StaticClass());
-	if (UBKAnim* Arms = Cast<UBKAnim>(GetFirstPersonMesh()->GetAnimInstance()))
-	{
-		Arms->Rig = EBKRig::Arms;
-	}
 	Spark->SetStaticMesh(BKAsset::Mesh(TEXT("/Engine/BasicShapes/Plane.Plane")));
 	if (UMaterialInterface* Fire = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Birkun/Fx/M_FX_Muzzle.M_FX_Muzzle"), nullptr, LOAD_NoWarn | LOAD_Quiet))
 	{
 		Spark->SetMaterial(0, Fire);
 	}
-
 	Guns[0] = FSlot{ static_cast<int32>(EBKItem::Smg), 40, 240 };
 	Guns[1] = FSlot{ static_cast<int32>(EBKItem::Pistol), 15, -1 };
 	Grenades = 1;
 	Medkits = 1;
-	Hold(0);
-	if (IsLocallyControlled() || HasAuthority())
+	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
-		if (USoundBase* Wind = BKAsset::Sound(TEXT("Wind")))
-		{
-			// lives as long as this body, so a new life does not add a second wind
-			if (UAudioComponent* Air = UGameplayStatics::SpawnSoundAttached(Wind, GetCapsuleComponent(), NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, true, 0.35f))
-			{
-				Air->bAllowSpatialization = false;
-			}
-		}
+		Director->Enlist(this);
 	}
+	Suit();
+	OnRep_Life();
+	OnRep_Show();
+}
+
+void ABKHero::SetPerson(int32 Who)
+{
+	Person = Who;
+	Suit();
+}
+
+void ABKHero::OnRep_Person()
+{
+	Suit();
+}
+
+/** Clothes and the face of the friend this player has become */
+void ABKHero::Suit()
+{
+	if (Person < 0 || SuitOf == Person || !HasActorBegunPlay())
+	{
+		return;
+	}
+	SuitOf = Person;
+	const FBKLook Look = FBKLook::Friend(Person);
+	SetActorScale3D(FVector(1.0f));
+	GetMesh()->SetRelativeScale3D(FVector(FBKLook::Tall(Person)));
+	static const TCHAR* const Faces[] = { TEXT("Mirfayz"), TEXT("Asadbek"), TEXT("Aiti"), TEXT("Amirbek"), TEXT("Kamron") };
+	const FString Model = Person == 0 ? FString(TEXT("/Game/Birkun/People/SK_Hero")) : FString::Printf(TEXT("/Game/Birkun/People/SK_Friend_%d"), Person - 1);
+	if (!BK::WearFace(this, GetMesh(), *Model, Faces[FMath::Clamp(Person, 0, 4)]) && BKPeople::Dress(GetMesh(), Look))
+	{
+		BKPeople::Give(BodyModel, GetMesh());
+		FBKGun::Seat(BodyModel, IsLocallyControlled() ? GetGun() : Show.Item < FBKGun::Num ? &FBKGun::Get(Show.Item) : nullptr);
+	}
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = EBKRig::Person;
+	}
+}
+
+FString ABKHero::GetNick() const
+{
+	const APlayerState* State = GetPlayerState();
+	const FString Name = State ? State->GetPlayerName() : FString();
+	const FString Own = BKStory::Word(FString::Printf(TEXT("Герой %d"), FMath::Max(0, Person)), TEXT("Игрок"));
+	const ABKDirector* Director = ABKDirector::Get(this);
+	return Director && Director->GetHumans() > 1 && !Name.IsEmpty() ? Name : Own;
+}
+
+FLinearColor ABKHero::GetColor() const
+{
+	static const FLinearColor All[5] = { FLinearColor(0.80f, 0.82f, 0.86f), FLinearColor(1.0f, 0.72f, 0.25f), FLinearColor(0.35f, 0.75f, 1.0f), FLinearColor(1.0f, 0.42f, 0.35f), FLinearColor(0.55f, 0.95f, 0.6f) };
+	return All[FMath::Clamp(Person, 0, 4)];
 }
 
 // ---------------------------------------------------------------- Inventory
@@ -225,7 +300,7 @@ void ABKHero::ShowHeld()
 	if (const FBKGun* Gun = GetGun())
 	{
 		Path = Gun->Path();
-		Spark->SetRelativeLocation(Gun->Muzzle + FVector(0, 6, 0));
+		Spark->SetRelativeLocation(Gun->Muzzle - Gun->Base() + FVector(0, 6, 0));
 	}
 	else if (Held == 2 && Grenades > 0)
 	{
@@ -237,7 +312,10 @@ void ABKHero::ShowHeld()
 	}
 	UStaticMesh* Model = Path.IsEmpty() ? nullptr : BKAsset::Mesh(Path);
 	HandModel->SetStaticMesh(Model);
+	Show.Item = !Model ? 255 : Held < 2 ? static_cast<uint8>(Guns[Held].Id) : static_cast<uint8>(Held + 98);		// 100 grenade, 101 medkit
 	BodyModel->SetStaticMesh(Model);
+	FBKGun::Seat(HandModel, GetGun());
+	FBKGun::Seat(BodyModel, GetGun());
 	GetFirstPersonMesh()->SetVisibility(Model != nullptr && !Car.IsValid(), true);
 	Spark->SetVisibility(false);
 	HandModel->SetVisibility(!Car.IsValid());
@@ -257,7 +335,7 @@ void ABKHero::Cycle(int32 Way)
 	}
 }
 
-ABKPickup* ABKHero::PutDown(EBKItem Item, int32 Mag, int32 Reserve, bool bFar)
+void ABKHero::PutDown(EBKItem Item, int32 Mag, int32 Reserve, bool bFar)
 {
 	const FVector Look = GetControlRotation().Vector();
 	const FVector Eye = GetFirstPersonCameraComponent()->GetComponentLocation();
@@ -268,17 +346,21 @@ ABKPickup* ABKHero::PutDown(EBKItem Item, int32 Mag, int32 Reserve, bool bFar)
 	{
 		At = Hit.ImpactPoint - Look * 18.0f;
 	}
-	FActorSpawnParameters Spawn;
-	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	ABKPickup* New = GetWorld()->SpawnActor<ABKPickup>(ABKPickup::StaticClass(), At, FRotator(0.0f, GetControlRotation().Yaw + 60.0f, 0.0f), Spawn);
+	ServerDrop(Item, Mag, Reserve, At, GetVelocity() * 0.7f + Look * (bFar ? 330.0f : 90.0f) + FVector(0, 0, 130));
+}
+
+void ABKHero::ServerDrop_Implementation(EBKItem Item, int32 Mag, int32 Reserve, FVector_NetQuantize At, FVector_NetQuantize Velocity)
+{
+	const FTransform Spot(FRotator(0.0f, GetActorRotation().Yaw + 60.0f, 0.0f), At);
+	ABKPickup* New = GetWorld()->SpawnActorDeferred<ABKPickup>(ABKPickup::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 	if (New)
 	{
 		New->Item = Item;
 		New->Mag = Mag;
 		New->Reserve = Reserve;
-		New->Throw(GetVelocity() * 0.7f + Look * (bFar ? 330.0f : 90.0f) + FVector(0, 0, 130));
+		New->FinishSpawning(Spot);
+		New->Throw(Velocity);
 	}
-	return New;
 }
 
 void ABKHero::Drop()
@@ -319,20 +401,18 @@ void ABKHero::Drop()
 	ShowHeld();
 }
 
-bool ABKHero::TakeItem(ABKPickup* From)
+bool ABKHero::Wants(const ABKPickup* From)
 {
-	if (!From || IsDead())
+	if (!From || !IsUp())
 	{
 		return false;
 	}
 	switch (From->Item)
 	{
 	case EBKItem::Ammo:
-	{
 		if (Guns[0].Id >= 0)
 		{
-			const FBKGun& Gun = FBKGun::Get(Guns[0].Id);
-			Guns[0].Reserve = Gun.Reserve;
+			Guns[0].Reserve = FBKGun::Get(Guns[0].Id).Reserve;
 			BKAsset::Play2D(this, TEXT("Ammo"), 0.7f);
 			Tell(TEXT("Патроны пополнены"));
 		}
@@ -341,15 +421,12 @@ bool ABKHero::TakeItem(ABKPickup* From)
 			Tell(TEXT("Сначала найдите большое оружие"));
 		}
 		return false;	// the box never ends
-	}
 	case EBKItem::Grenade:
 		if (Grenades >= 3)
 		{
 			Tell(TEXT("Больше трёх гранат не унести"));
 			return false;
 		}
-		++Grenades;
-		BKAsset::Play2D(this, TEXT("Equip"), 0.6f, 1.15f);
 		return true;
 	case EBKItem::Medkit:
 		if (Medkits >= 2)
@@ -357,28 +434,41 @@ bool ABKHero::TakeItem(ABKPickup* From)
 			Tell(TEXT("Больше двух аптечек не унести"));
 			return false;
 		}
-		++Medkits;
-		BKAsset::Play2D(this, TEXT("Equip"), 0.6f, 1.1f);
 		return true;
 	default:
 		break;
 	}
-
 	const int32 Id = static_cast<int32>(From->Item);
 	const FBKGun& Gun = FBKGun::Get(Id);
+	const FSlot& Place = Guns[Gun.Slot];
+	if (Place.Id == Id && (Gun.Reserve < 0 || Place.Reserve >= Gun.Reserve))
+	{
+		Tell(Gun.Reserve < 0 ? TEXT("Такое оружие уже есть") : TEXT("Патронов уже полный запас"));
+		return false;
+	}
+	return true;
+}
+
+/** The host has given the thing to this player */
+void ABKHero::ClientGot_Implementation(EBKItem Item, int32 InMag, int32 InReserve)
+{
+	if (Item == EBKItem::Grenade || Item == EBKItem::Medkit)
+	{
+		int32& Count = Item == EBKItem::Grenade ? Grenades : Medkits;
+		++Count;
+		BKAsset::Play2D(this, TEXT("Equip"), 0.6f, 1.12f);
+		return;
+	}
+	const int32 Id = static_cast<int32>(Item);
+	const FBKGun& Gun = FBKGun::Get(Id);
 	FSlot& Place = Guns[Gun.Slot];
-	const int32 Mag = From->Mag >= 0 ? From->Mag : Gun.Mag;
-	const int32 Reserve = Gun.Reserve < 0 ? -1 : From->Reserve >= 0 ? From->Reserve : Gun.Reserve / 2;
+	const int32 Mag = InMag >= 0 ? InMag : Gun.Mag;
+	const int32 Reserve = Gun.Reserve < 0 ? -1 : InReserve >= 0 ? InReserve : Gun.Reserve / 2;
 	if (Place.Id == Id && Gun.Reserve >= 0)
 	{
-		if (Place.Reserve >= Gun.Reserve)
-		{
-			Tell(TEXT("Патронов уже полный запас"));
-			return false;
-		}
 		Place.Reserve = FMath::Min(Gun.Reserve, Place.Reserve + Mag + Reserve);
 		BKAsset::Play2D(this, TEXT("Ammo"), 0.7f);
-		return true;
+		return;
 	}
 	if (Place.Id >= 0)
 	{
@@ -387,7 +477,6 @@ bool ABKHero::TakeItem(ABKPickup* From)
 	}
 	Place = FSlot{ Id, Mag, Reserve };
 	Hold(Gun.Slot);
-	return true;
 }
 
 // ---------------------------------------------------------------- What the hands are doing
@@ -409,10 +498,7 @@ void ABKHero::Reload()
 	}
 	Begin(EDo::Reload, Gun->Reload);
 	BKAsset::Play2D(this, Gun->IsPistol() ? TEXT("ReloadPistol") : TEXT("Reload"), 0.75f, 2.2f / Gun->Reload);
-	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
-	{
-		Body->Play(Gun->IsPistol() ? TEXT("Pistol/MM_Pistol_Reload") : TEXT("Rifle/MM_Rifle_Reload"), 2.1f / Gun->Reload);
-	}
+	ServerAct(Gun->IsPistol() ? 1 : 0);
 }
 
 void ABKHero::Shove()
@@ -426,14 +512,13 @@ void ABKHero::Shove()
 	BKAsset::Play2D(this, TEXT("Swing"), 0.7f, FMath::FRandRange(0.92f, 1.08f));
 }
 
-void ABKHero::ShoveHit()
+void ABKHero::ServerShove_Implementation(FVector_NetQuantizeNormal Look)
 {
 	ABKDirector* Director = ABKDirector::Get(this);
 	if (!Director)
 	{
 		return;
 	}
-	const FVector Look = GetControlRotation().Vector().GetSafeNormal2D();
 	bool bAny = false;
 	const TArray<ABKInfected*> Copy = Director->GetInfected();
 	for (ABKInfected* It : Copy)
@@ -451,8 +536,34 @@ void ABKHero::ShoveHit()
 	}
 	if (bAny)
 	{
-		BKAsset::Play2D(this, TEXT("Thud"), 0.8f, FMath::FRandRange(0.95f, 1.15f));
-		Shake(1.4f);
+		Director->MulticastSound(TEXT("Thud"), GetActorLocation(), 0.8f, FMath::FRandRange(0.95f, 1.15f), 2500.0f);
+	}
+}
+
+/** Movements that the others have to see: 0 reload, 1 reload of a pistol, 2 pain */
+void ABKHero::ServerAct_Implementation(uint8 What)
+{
+	MulticastAct(What);
+}
+
+void ABKHero::MulticastAct_Implementation(uint8 What)
+{
+	UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance());
+	if (!Body)
+	{
+		return;
+	}
+	if (What < 2)
+	{
+		Body->Play(What ? TEXT("Pistol/MM_Pistol_Reload") : TEXT("Rifle/MM_Rifle_Reload"), 1.0f);
+		if (!IsLocallyControlled())
+		{
+			BKAsset::Play(this, What ? TEXT("ReloadPistol") : TEXT("Reload"), GetActorLocation(), 0.4f, 1.0f, 1500.0f);
+		}
+	}
+	else
+	{
+		Body->Flinch(-GetActorForwardVector(), 12.0f);
 	}
 }
 
@@ -507,21 +618,24 @@ void ABKHero::Fire(const FBKGun& Gun)
 	if (Gun.Damage <= 0.0f)
 	{
 		// the launcher
-		FActorSpawnParameters Spawn;
-		Spawn.Owner = this;
-		Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		if (ABKGrenade* Bomb = GetWorld()->SpawnActor<ABKGrenade>(ABKGrenade::StaticClass(), Muzzle, View, Spawn))
-		{
-			Bomb->Launch(Look * 3000.0f + FVector(0, 0, 190), true);
-		}
+		ServerBomb(Muzzle, Look * 3000.0f + FVector(0, 0, 190), true);
+		ServerShot(static_cast<uint8>(Guns[Held].Id), Muzzle);
 	}
 	else
 	{
+		TArray<FBKHit> Hits;
+		FVector End = Muzzle;
 		for (int32 i = 0; i < Gun.Pellets; ++i)
 		{
-			FireRay(Eye, Muzzle, FMath::VRandCone(Look, FMath::DegreesToRadians(Wide)), Gun, i < 3);
+			FireRay(Eye, Muzzle, FMath::VRandCone(Look, FMath::DegreesToRadians(Wide)), Gun, i < 3, Hits, End);
 		}
+		if (Hits.Num())
+		{
+			ServerHits(Hits);
+		}
+		ServerShot(static_cast<uint8>(Guns[Held].Id), End);
 	}
+	ShotAt = GetWorld()->GetTimeSeconds();
 
 	Bloom = FMath::Min(Bloom + Gun.Kick * 0.55f, 3.2f);
 	const float Soft = FMath::Lerp(1.0f, 0.72f, AimAlpha) * (bIsCrouched ? 0.8f : 1.0f);
@@ -545,21 +659,83 @@ void ABKHero::Fire(const FBKGun& Gun)
 		}
 		Fx->Puff(Muzzle, FLinearColor(0.45f, 0.45f, 0.45f, 0.13f), 7.0f, 60.0f, 0.6f, Look * 90.0f + FVector(0, 0, 25));
 	}
-	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+}
+
+void ABKHero::ServerHits_Implementation(const TArray<FBKHit>& Hits)
+{
+	bool bKill = false;
+	for (const FBKHit& It : Hits)
 	{
-		Body->Flinch(-Look, 2.5f);
+		if (IsValid(It.Who) && !It.Who->IsDead())
+		{
+			It.Who->Wound(FMath::Clamp(It.Damage, 0.0f, 400.0f), It.Way, It.bHead, this);
+			bKill |= It.Who->IsDead();
+		}
 	}
-	if (ABKDirector* Director = ABKDirector::Get(this))
+	if (bKill)
 	{
-		Director->AlertAround(GetActorLocation(), 2600.0f);
+		ClientKill();
 	}
 }
 
-void ABKHero::FireRay(const FVector& Eye, const FVector& Muzzle, const FVector& Way, const FBKGun& Gun, bool bTracer)
+void ABKHero::ClientKill_Implementation()
+{
+	HitMark = 0.26f;
+	bHitKill = true;
+}
+
+void ABKHero::ServerShot_Implementation(uint8 GunId, FVector_NetQuantize To)
+{
+	if (ABKDirector* Director = ABKDirector::Get(this))
+	{
+		Director->AlertAround(GetActorLocation(), FBKGun::Get(GunId).Loud());
+	}
+	MulticastShot(GunId, To);
+}
+
+void ABKHero::MulticastShot_Implementation(uint8 GunId, FVector_NetQuantize To)
+{
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Flinch(-GetActorForwardVector(), 2.5f);
+	}
+	if (IsLocallyControlled())
+	{
+		return;
+	}
+	// the shot of another player
+	const FBKGun& Gun = FBKGun::Get(GunId);
+	const FVector Muzzle = BodyModel->GetComponentTransform().TransformPosition(Gun.Muzzle - Gun.Base());
+	ShotAt = GetWorld()->GetTimeSeconds();
+	SparkLeft = 0.05f;
+	SparkLight->SetVisibility(true);
+	if (ABKFx* Fx = ABKFx::Get(this))
+	{
+		Fx->Puff(Muzzle + GetActorForwardVector() * 6.0f, FLinearColor(1.0f, 0.62f, 0.25f, 1.0f), 12.0f, 60.0f, 0.05f, FVector::ZeroVector, 18.0f);
+		if (Gun.Damage > 0.0f)
+		{
+			Fx->Tracer(Muzzle, To);
+			Fx->Impact(To, (Muzzle - FVector(To)).GetSafeNormal(), false);
+		}
+	}
+	BKAsset::Play(this, *(FString(TEXT("Shot")) + Gun.Sound), Muzzle, 0.5f, FMath::FRandRange(0.95f, 1.05f), 9000.0f);
+}
+
+void ABKHero::ServerBomb_Implementation(FVector_NetQuantize At, FVector_NetQuantize Velocity, bool bContact)
+{
+	const FTransform Spot(Velocity.Rotation(), At);
+	if (ABKGrenade* Bomb = GetWorld()->SpawnActorDeferred<ABKGrenade>(ABKGrenade::StaticClass(), Spot, this, this, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+	{
+		Bomb->Launch(Velocity, bContact);
+		Bomb->FinishSpawning(Spot);
+	}
+}
+
+void ABKHero::FireRay(const FVector& Eye, const FVector& Muzzle, const FVector& Way, const FBKGun& Gun, bool bTracer, TArray<FBKHit>& Hits, FVector& End)
 {
 	FHitResult Wall;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKShot), true, this);
-	FVector End = Eye + Way * 30000.0f;
+	End = Eye + Way * 30000.0f;
 	const bool bWall = GetWorld()->LineTraceSingleByChannel(Wall, Eye, End, ECC_Visibility, Params);
 	if (bWall)
 	{
@@ -620,10 +796,14 @@ void ABKHero::FireRay(const FVector& Eye, const FVector& Muzzle, const FVector& 
 			break;
 		}
 		const float Far = FMath::GetMappedRangeValueClamped(FVector2f(1500.0f, 7000.0f), FVector2f(1.0f, Gun.Pellets > 1 ? 0.15f : 0.55f), Body.At);
-		Body.Who->Wound(Power * Far * (Body.bHead ? 3.4f : 1.0f), Way, Body.bHead, this);
+		FBKHit& New = Hits.AddDefaulted_GetRef();
+		New.Who = Body.Who;
+		New.Damage = Power * Far * (Body.bHead ? 3.4f : 1.0f);
+		New.Way = Way;
+		New.bHead = Body.bHead;
 		HitMark = 0.22f;
 		bHitHead = Body.bHead;
-		bHitKill = Body.Who->IsDead();
+		bHitKill = false;
 		if (Fx)
 		{
 			Fx->Impact(Body.Point, -Way, true);
@@ -660,32 +840,140 @@ void ABKHero::Tell(const FString& InText)
 
 // ---------------------------------------------------------------- Car and metro
 
-void ABKHero::Board(ABKCar* InCar)
+void ABKHero::Board(ABKCar* InCar, int32 InSeat)
 {
 	Car = InCar;
+	Seat = InSeat;
 	Doing = EDo::Nothing;
+	bWantAim = false;
 	UnCrouch();
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->DisableMovement();
-	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	SetActorHiddenInGame(true);
-	ShowHeld();
-	Tell(TEXT("W S A D ехать, Пробел ручник, V вид, H сигнал, T фары, E выйти"));
-	NoteUntil = RealTime() + 7.0;
+	SetActorEnableCollision(false);
+	bUseControllerRotationYaw = false;
+	BodyModel->SetVisibility(false);
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = EBKRig::Seat;
+		Body->bWheel = InSeat == 0;
+	}
+	if (IsLocallyControlled())
+	{
+		ShowHeld();
+		ShowBody(true);
+		Tell(Seat == 0 ? TEXT("W S A D ехать, Пробел ручник, V вид, H сигнал, T фары, E выйти") : TEXT("Вы пассажир. V вид, E выйти"));
+		NoteUntil = RealTime() + 7.0;
+	}
 }
 
-void ABKHero::Alight(const FVector& Where, float Yaw)
+void ABKHero::Alight()
 {
 	Car.Reset();
-	SetActorHiddenInGame(false);
-	SetActorLocation(Where + FVector(0, 0, 45), false, nullptr, ETeleportType::TeleportPhysics);
-	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-	GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+	bUseControllerRotationYaw = true;
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = EBKRig::Person;
+		Body->bWheel = false;
+	}
+	BodyModel->SetVisibility(true);
+	if (!IsFlying())
+	{
+		SetActorEnableCollision(true);
+		if (Life == EBKLife::Up)
+		{
+			GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+		}
+	}
+	if (IsLocallyControlled())
+	{
+		ShowBody(false);
+		ShowHeld();
+	}
+}
+
+/** In a car the player sees himself from behind */
+void ABKHero::ShowBody(bool bSeen)
+{
+	if (bBodySeen == bSeen)
+	{
+		return;
+	}
+	bBodySeen = bSeen;
+	TArray<USceneComponent*> Kids;
+	GetMesh()->GetChildrenComponents(true, Kids);
+	Kids.Add(GetMesh());
+	for (USceneComponent* It : Kids)
+	{
+		if (UPrimitiveComponent* Part = Cast<UPrimitiveComponent>(It))
+		{
+			Part->SetOwnerNoSee(!bSeen);
+		}
+	}
+}
+
+/** On the host: moves the player wherever he sits */
+void ABKHero::Place(const FVector& At, float Yaw)
+{
+	SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+	if (IsLocallyControlled())
+	{
+		ClientPlace_Implementation(At, Yaw);
+	}
+	else
+	{
+		ClientPlace(At, Yaw);
+	}
+}
+
+void ABKHero::ClientPlace_Implementation(FVector_NetQuantize At, float Yaw)
+{
+	SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+	GetCharacterMovement()->StopMovementImmediately();
+	if (!Car.IsValid() && !bFly && Life == EBKLife::Up)
+	{
+		GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+	}
+	FallSpeed = 0.0f;
 	if (GetController())
 	{
 		GetController()->SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
 	}
-	ShowHeld();
+}
+
+void ABKHero::Push(const FVector& Velocity)
+{
+	if (IsLocallyControlled())
+	{
+		ClientPush_Implementation(Velocity);
+	}
+	else
+	{
+		ClientPush(Velocity);
+	}
+}
+
+void ABKHero::ClientPush_Implementation(FVector_NetQuantize Velocity)
+{
+	if (Life == EBKLife::Up && !Car.IsValid() && !bFly)
+	{
+		LaunchCharacter(Velocity, true, true);
+	}
+}
+
+void ABKHero::ServerUse_Implementation(ABKUse* Thing)
+{
+	if (IsValid(Thing) && IsUp() && !Car.IsValid() && FVector::Dist(Thing->GetUsePoint(), GetActorLocation()) < Thing->GetUseRange() + 400.0f && Thing->CanUse(this))
+	{
+		Thing->Use(this);
+	}
+}
+
+void ABKHero::ServerLeave_Implementation()
+{
+	if (Car.IsValid())
+	{
+		Car->Leave(this);
+	}
 }
 
 void ABKHero::OpenMetro(ABKMetro* From)
@@ -700,10 +988,21 @@ void ABKHero::OpenMetro(ABKMetro* From)
 void ABKHero::Ride(ABKMetro* To)
 {
 	Metro.Reset();
-	if (!To)
+	if (To)
+	{
+		ServerMetro(To);
+	}
+}
+
+/** Everybody who stands at the gate rides together */
+void ABKHero::ServerMetro_Implementation(ABKMetro* To)
+{
+	ABKDirector* Director = ABKDirector::Get(this);
+	if (!IsValid(To) || !Director || !IsUp())
 	{
 		return;
 	}
+	const FVector From = GetActorLocation();
 	const FRotator Face(0.0f, To->GetActorRotation().Yaw, 0.0f);
 	const FVector Out = To->GetActorTransform().TransformPosition(FVector(430.0f, 0.0f, 0.0f));
 	auto Ground = [&](const FVector& At) -> FVector
@@ -712,25 +1011,39 @@ void ABKHero::Ride(ABKMetro* To)
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKArrive), false, this);
 		return GetWorld()->LineTraceSingleByChannel(Hit, At + FVector(0, 0, 160), At - FVector(0, 0, 500), ECC_Visibility, Params) ? Hit.ImpactPoint + FVector(0, 0, 104) : At + FVector(0, 0, 110);
 	};
-	SetActorLocation(Ground(Out), false, nullptr, ETeleportType::TeleportPhysics);
-	GetController()->SetControlRotation(Face);
-	if (ABKDirector* Director = ABKDirector::Get(this))
+	int32 i = 0;
+	auto Next = [&]() -> FVector
 	{
-		int32 i = 0;
-		for (ABKFriend* It : Director->GetFriends())
+		const FVector Spot = i == 0 ? Out : Out + Face.RotateVector(FVector(-60.0f + 110.0f * ((i - 1) / 2), i % 2 ? 120.0f : -120.0f, 0.0f));
+		++i;
+		return Ground(Spot);
+	};
+	Place(Next(), Face.Yaw);
+	ClientArrive(To->Station);
+	for (ABKHero* It : Director->GetHeroes())
+	{
+		if (IsValid(It) && It != this && It->IsUp() && !It->GetCar() && !It->IsFlying() && FVector::Dist(It->GetActorLocation(), From) < 2500.0f)
 		{
-			if (IsValid(It))
-			{
-				It->SetActorLocation(Ground(Out + Face.RotateVector(FVector(-60.0f + 110.0f * (i / 2), i % 2 ? 120.0f : -120.0f, 0.0f))), false, nullptr, ETeleportType::TeleportPhysics);
-				It->SetActorRotation(Face);
-				++i;
-			}
+			It->Place(Next(), Face.Yaw);
+			It->ClientArrive(To->Station);
 		}
-		Director->ClearFar(5000.0f);
 	}
+	for (ABKFriend* It : Director->GetFriends())
+	{
+		if (IsValid(It) && !It->IsRiding() && FVector::Dist(It->GetActorLocation(), From) < 9000.0f)
+		{
+			It->SetActorLocation(Next(), false, nullptr, ETeleportType::TeleportPhysics);
+			It->SetActorRotation(Face);
+		}
+	}
+	Director->ClearFar(5000.0f);
+}
+
+void ABKHero::ClientArrive_Implementation(const FString& Station)
+{
 	Dark = 1.6f;
 	BKAsset::Play2D(this, TEXT("Train"), 0.8f);
-	Tell(FString::Printf(TEXT("Станция «%s»"), *To->Station));
+	Tell(FString::Printf(TEXT("Станция «%s»"), *BKStory::Place(Station)));
 	NoteUntil = RealTime() + 5.0;
 }
 
@@ -774,33 +1087,34 @@ void ABKHero::MetroKeys(const APlayerController* PC)
 
 bool ABKHero::IsBusy() const
 {
+	if (!IsLocallyControlled())
+	{
+		return Show.bAway;
+	}
 	const ABKDirector* Director = ABKDirector::Get(this);
 	return Director && Director->Screen != EBKScreen::None;
 }
 
-void ABKHero::DoAim(float Yaw, float Pitch)
+/** The mouse turns the head */
+void ABKHero::TurnHead(APlayerController* PC)
 {
 	const ABKDirector* Director = ABKDirector::Get(this);
-	if (IsBusy())
-	{
-		return;
-	}
 	const FBKGun* Gun = GetGun();
 	const float Speed = (Director && Director->Save ? Director->Save->Mouse * 0.1f : 1.0f) * FMath::Lerp(1.0f, Gun && Gun->Zoom < 40.0f ? 0.35f : 0.68f, bFly ? 0.0f : AimAlpha);
-	Super::DoAim(Yaw * Speed, Pitch * Speed);
+	float X = 0.0f, Y = 0.0f;
+	PC->GetInputMouseDelta(X, Y);
+	AddControllerYawInput((X + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightX) * 0.9f) * Speed);
+	AddControllerPitchInput(-(Y + PC->GetInputAnalogKeyState(EKeys::Gamepad_RightY) * 0.7f) * Speed);
 }
 
 void ABKHero::SetFly(bool bOn)
 {
-	if (bOn == bFly || IsDead() || Metro.IsValid())
+	if (bOn == bFly || !IsUp() || Metro.IsValid() || Car.IsValid())
 	{
 		return;
 	}
-	if (Car.IsValid())
-	{
-		Car->Leave();
-	}
 	bFly = bOn;
+	Show.bFly = bOn;
 	if (bFly)
 	{
 		FlyFrom = GetActorLocation();
@@ -824,6 +1138,10 @@ void ABKHero::SetFly(bool bOn)
 		SetActorEnableCollision(true);
 		SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
 		GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+		if (!HasAuthority())
+		{
+			ServerStand(Spot);
+		}
 		FallSpeed = 0.0f;
 		GetFirstPersonMesh()->SetVisibility(true, true);
 		Spark->SetVisibility(false);
@@ -852,82 +1170,245 @@ void ABKHero::Fly(const APlayerController* PC, float DT)
 		Spot = Director->Places[FlyPlace] + FVector(0, 0, 170);
 		if (Director->PlaceNames.IsValidIndex(FlyPlace))
 		{
-			Tell(Director->PlaceNames[FlyPlace]);
+			Tell(BKStory::Place(Director->PlaceNames[FlyPlace]));
 		}
 	}
 	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
-}
-
-void ABKHero::DoMove(float Right, float Forward)
-{
-	if (!Car.IsValid() && !Metro.IsValid() && !bFly && !IsBusy())
+	if (!HasAuthority() && RealTime() > NextFlyWord)
 	{
-		WishForward = Forward;
-		Super::DoMove(Right, Forward);
+		NextFlyWord = RealTime() + 0.1;
+		ServerFly(Spot);
 	}
 }
 
-void ABKHero::DoJumpStart()
+void ABKHero::ServerFly_Implementation(FVector_NetQuantize At)
 {
-	if (Car.IsValid() || Metro.IsValid() || bFly || IsBusy())
+	if (Show.bFly)
+	{
+		SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+}
+
+void ABKHero::ServerStand_Implementation(FVector_NetQuantize At)
+{
+	SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+	GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+}
+
+void ABKHero::ServerShow_Implementation(const FBKShow& New)
+{
+	Show = New;
+	OnRep_Show();
+}
+
+/** What the others see: the thing in the hands, the torch, a ghost in the free look */
+void ABKHero::OnRep_Show()
+{
+	if (IsLocallyControlled())
 	{
 		return;
 	}
-	if (bIsCrouched)
+	FString Path;
+	if (Show.Item < FBKGun::Num)
 	{
-		bWantCrouch = false;
-		UnCrouch();
-		return;
+		Path = FBKGun::Get(Show.Item).Path();
 	}
-	if (Stamina > 0.05f)
+	else if (Show.Item == 100)
 	{
-		if (GetCharacterMovement()->IsMovingOnGround())
-		{
-			Stamina = FMath::Max(0.0f, Stamina - 0.07f);
-		}
-		Super::DoJumpStart();
+		Path = TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67");
+	}
+	else if (Show.Item == 101)
+	{
+		Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit");
+	}
+	BodyModel->SetStaticMesh(Path.IsEmpty() ? nullptr : BKAsset::Mesh(Path));
+	FBKGun::Seat(BodyModel, Show.Item < FBKGun::Num ? &FBKGun::Get(Show.Item) : nullptr);
+	Torch->SetVisibility(Show.bTorch);
+	GetCharacterMovement()->MaxWalkSpeed = Show.Pace;
+	SetActorHiddenInGame(Show.bFly);
+	if (!Car.IsValid())
+	{
+		SetActorEnableCollision(!Show.bFly && Life != EBKLife::Dead);
 	}
 }
 
 float ABKHero::TakeDamage(float Damage, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-	if (bFly || IsBusy())
+	if (!HasAuthority() || IsFlying() || IsBusy() || Life == EBKLife::Dead || Damage <= 0.0f)
 	{
 		return 0.0f;
 	}
-	const float Taken = Super::TakeDamage(Car.IsValid() ? Damage * 0.25f : Damage, DamageEvent, EventInstigator, DamageCauser);
-	if (Taken > 0.0f)
+	const float Taken = Car.IsValid() ? Damage * 0.25f : Damage;
+	if (Life == EBKLife::Down)
 	{
-		Hurt = FMath::Min(1.0f, Hurt + 0.35f + Taken / 160.0f);
-		HurtFrom = DamageCauser ? DamageCauser->GetActorLocation() : GetActorLocation();
-		Shake(2.6f);
-		BKAsset::Play2D(this, TEXT("Hurt"), 0.6f, FMath::FRandRange(0.92f, 1.06f));
-		if (Doing == EDo::Heal)
+		Bleed -= Taken / 500.0f;
+	}
+	else
+	{
+		CurrentHP -= Taken;
+		if (CurrentHP <= 0.0f)
 		{
-			Doing = EDo::Nothing;
-		}
-		if (IsDead())
-		{
-			if (Car.IsValid())
-			{
-				Car->Leave();
-			}
-			GetFirstPersonMesh()->SetVisibility(false, true);
-			if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
-			{
-				Body->Play(TEXT("Death/MM_Death_Front_01"), 1.0f, true, true);
-			}
+			SetLife(EBKLife::Down);
 		}
 	}
+	const FVector From = DamageCauser ? DamageCauser->GetActorLocation() : GetActorLocation();
+	if (IsLocallyControlled())
+	{
+		ClientHurt_Implementation(Taken, From);
+	}
+	else
+	{
+		ClientHurt(Taken, From);
+	}
+	MulticastAct(2);
 	return Taken;
+}
+
+void ABKHero::ClientHurt_Implementation(float Taken, FVector_NetQuantize From)
+{
+	Hurt = FMath::Min(1.0f, Hurt + 0.35f + Taken / 160.0f);
+	HurtFrom = From;
+	Shake(2.6f);
+	BKAsset::Play2D(this, TEXT("Hurt"), 0.6f, FMath::FRandRange(0.92f, 1.06f));
+	if (Doing == EDo::Heal)
+	{
+		Doing = EDo::Nothing;
+	}
 }
 
 void ABKHero::Heal(float Amount)
 {
-	if (!IsDead())
+	if (Life == EBKLife::Up)
 	{
 		CurrentHP = FMath::Min(MaxHP, CurrentHP + Amount);
-		OnDamaged.Broadcast(GetHPPercent());
+	}
+}
+
+void ABKHero::ServerHeal_Implementation()
+{
+	Heal(MaxHP * 0.7f);
+}
+
+void ABKHero::SetLife(EBKLife New)
+{
+	if (Life == New)
+	{
+		return;
+	}
+	Life = New;
+	Help = 0.0f;
+	if (New == EBKLife::Down)
+	{
+		CurrentHP = 0.0f;
+		Bleed = 1.0f;
+		if (Car.IsValid())
+		{
+			Car->Leave(this);
+		}
+	}
+	else if (New == EBKLife::Dead)
+	{
+		DeadAt = GetWorld()->GetTimeSeconds();
+	}
+	OnRep_Life();
+}
+
+/** The same fall and the same rise on every machine */
+void ABKHero::OnRep_Life()
+{
+	if (!HasActorBegunPlay())
+	{
+		return;
+	}
+	UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance());
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	switch (Life)
+	{
+	case EBKLife::Up:
+		Tags.Remove(FName("Dead"));
+		if (Body)
+		{
+			Body->StopAction(0.7f);
+		}
+		if (!Car.IsValid() && !IsFlying())
+		{
+			SetActorEnableCollision(true);
+			if (Move->MovementMode == MOVE_None)
+			{
+				Move->SetMovementMode(MOVE_Falling);
+			}
+		}
+		if (IsLocallyControlled())
+		{
+			ShowHeld();
+		}
+		break;
+	case EBKLife::Down:
+		if (Body && !IsLocallyControlled())
+		{
+			Body->Play(TEXT("Death/MM_Death_Back_01"), 1.15f, true, true);
+		}
+		if (IsLocallyControlled())
+		{
+			Metro.Reset();
+			Doing = EDo::Nothing;
+			UnCrouch();
+			Tell(TEXT("Вы ранены. Стреляйте и ждите: друг рядом поднимет вас"));
+			NoteUntil = RealTime() + 5.0;
+		}
+		break;
+	case EBKLife::Dead:
+		Tags.AddUnique(FName("Dead"));
+		Move->StopMovementImmediately();
+		Move->DisableMovement();
+		SetActorEnableCollision(false);
+		if (Body)
+		{
+			Body->Play(TEXT("Death/MM_Death_Back_01"), 1.15f, true, true);
+		}
+		if (IsLocallyControlled())
+		{
+			GetFirstPersonMesh()->SetVisibility(false, true);
+		}
+		break;
+	}
+}
+
+void ABKHero::Return(const FVector& At, float Yaw, float Part)
+{
+	CurrentHP = MaxHP * Part;
+	Bleed = 1.0f;
+	SetLife(EBKLife::Up);
+	Place(At, Yaw);
+}
+
+/** On the host: a standing friend next to the wounded one gets him back on his feet */
+void ABKHero::Wounded(float DT)
+{
+	const ABKDirector* Director = ABKDirector::Get(this);
+	if (!Director)
+	{
+		return;
+	}
+	bool bHelped = false;
+	for (const ABKHero* It : Director->GetHeroes())
+	{
+		bHelped |= IsValid(It) && It != this && It->IsUp() && !It->IsFlying() && !It->GetCar() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 230.0f;
+	}
+	for (const ABKFriend* It : Director->GetFriends())
+	{
+		bHelped |= IsValid(It) && !It->IsDown() && !It->IsRiding() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 230.0f;
+	}
+	Help = bHelped ? Help + DT : FMath::Max(0.0f, Help - DT);
+	Bleed -= bHelped ? 0.0f : DT / 45.0f;
+	if (Help >= 3.0f)
+	{
+		CurrentHP = MaxHP * 0.35f;
+		SetLife(EBKLife::Up);
+	}
+	else if (Bleed <= 0.0f)
+	{
+		SetLife(EBKLife::Dead);
 	}
 }
 
@@ -937,7 +1418,7 @@ float ABKHero::GetAbilityReady(int32 Index) const
 	return Left <= 0.0 ? 1.0f : 1.0f - static_cast<float>(Left / Cooldowns[Index]);
 }
 
-void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
+void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 {
 	if (Metro.IsValid())
 	{
@@ -948,9 +1429,42 @@ void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
 	{
 		if (PC->WasInputKeyJustPressed(EKeys::E))
 		{
-			Car->Leave();
+			ServerLeave();
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::V))
+		{
+			Car->bInside = !Car->bInside;
+			ShowBody(!Car->bInside);
 		}
 		return;
+	}
+
+	// legs
+	const FRotationMatrix Flat(FRotator(0.0f, GetControlRotation().Yaw, 0.0f));
+	const float Forward = (PC->IsInputKeyDown(EKeys::W) ? 1.0f : 0.0f) - (PC->IsInputKeyDown(EKeys::S) ? 1.0f : 0.0f) + PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftY);
+	const float Aside = (PC->IsInputKeyDown(EKeys::D) ? 1.0f : 0.0f) - (PC->IsInputKeyDown(EKeys::A) ? 1.0f : 0.0f) + PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
+	WishForward = FMath::Clamp(Forward, -1.0f, 1.0f);
+	if (IsUp())
+	{
+		AddMovementInput(Flat.GetUnitAxis(EAxis::X), Forward);
+		AddMovementInput(Flat.GetUnitAxis(EAxis::Y), Aside);
+		if (PC->WasInputKeyJustPressed(EKeys::SpaceBar))
+		{
+			if (bIsCrouched)
+			{
+				bWantCrouch = false;
+				UnCrouch();
+			}
+			else if (Stamina > 0.05f && CanJump())
+			{
+				Stamina = FMath::Max(0.0f, Stamina - 0.07f);
+				Jump();
+			}
+		}
+		else if (PC->WasInputKeyJustReleased(EKeys::SpaceBar))
+		{
+			StopJumping();
+		}
 	}
 
 	bWantSprint = PC->IsInputKeyDown(EKeys::LeftShift);
@@ -959,6 +1473,10 @@ void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
 		bWantCrouch = true;
 	}
 	if (PC->WasInputKeyJustReleased(EKeys::LeftControl))
+	{
+		bWantCrouch = false;
+	}
+	if (IsDown())
 	{
 		bWantCrouch = false;
 	}
@@ -985,6 +1503,7 @@ void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
 	if (PC->WasInputKeyJustPressed(EKeys::T))
 	{
 		Torch->ToggleVisibility();
+		Show.bTorch = Torch->IsVisible();
 		BKAsset::Play2D(this, TEXT("Dry"), 0.4f, 1.3f);
 	}
 	if (PC->IsInputKeyDown(EKeys::LeftMouseButton))
@@ -992,6 +1511,11 @@ void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
 		Trigger(PC->WasInputKeyJustPressed(EKeys::LeftMouseButton));
 	}
 
+	if (IsDown())
+	{
+		Near.Reset();
+		return;
+	}
 	if (PC->WasInputKeyJustPressed(EKeys::Z) && GetAbilityReady(0) >= 1.0f) { UseSlide(); }
 	if (PC->WasInputKeyJustPressed(EKeys::X) && GetAbilityReady(1) >= 1.0f) { UseEcho(); }
 	if (PC->WasInputKeyJustPressed(EKeys::C) && GetAbilityReady(2) >= 1.0f) { UseSlow(); }
@@ -1024,7 +1548,10 @@ void ABKHero::Keys(const APlayerController* PC, float DeltaSeconds)
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::E) && Near.IsValid())
 	{
-		Near->Use(this);
+		if (!Near->UseHere(this))
+		{
+			ServerUse(Near.Get());
+		}
 		Near.Reset();
 		NextLook = 0.0;
 	}
@@ -1036,37 +1563,14 @@ void ABKHero::Tick(float DeltaSeconds)
 
 	const double Now = RealTime();
 	const float DT = FMath::Min(DeltaSeconds, 0.1f);
-	if (!bDressed)
+	if (HasAuthority() && Life == EBKLife::Down)
 	{
-		bDressed = true;
-		BK::Dress(GetFirstPersonMesh(), TEXT("/Game/Birkun/People/SK_HeroArms"), nullptr);
-		BK::Dress(GetMesh(), TEXT("/Game/Birkun/People/SK_Hero"), nullptr);
-		FBKLook Look;
-		Look.Face = 4;
-		Look.Top = TEXT("buttonDown_tie_blazer");
-		Look.Legs = TEXT("slacks_belt");
-		Look.Jacket = Look.Trousers = FLinearColor(0.012f, 0.022f, 0.065f);
-		Look.Shirt = FLinearColor(0.60f, 0.61f, 0.62f);
-		Look.Hair = 0;
-		Look.Dark = 0.95f;
-		Look.Seed = 0.33f;
-		if (BKPeople::Dress(GetFirstPersonMesh(), Look, true))
-		{
-			BKPeople::Give(HandModel, GetFirstPersonMesh());
-		}
-		if (!BK::WearFace(this, GetMesh(), TEXT("/Game/Birkun/People/SK_Hero"), TEXT("Mirfayz")) && BKPeople::Dress(GetMesh(), Look))
-		{
-			BKPeople::Give(BodyModel, GetMesh());
-		}
-		ShowHeld();
+		Wounded(DT);
 	}
-	if (bSlow && (Now >= SlowUntil || IsDead()))
+	if (HasAuthority() && SlideHitUntil > Now)
 	{
-		EndSlow();
+		Slide(Now);
 	}
-	HitMark = FMath::Max(0.0f, HitMark - DT);
-	Hurt = FMath::Max(0.0f, Hurt - DT * 0.9f);
-	Dark = FMath::Max(0.0f, Dark - DT);
 	if (SparkLeft > 0.0f)
 	{
 		SparkLeft -= DT;
@@ -1076,50 +1580,131 @@ void ABKHero::Tick(float DeltaSeconds)
 			SparkLight->SetVisibility(false);
 		}
 	}
-	if (IsDead())
-	{
-		return;
-	}
 	if (Car.IsValid())
 	{
-		SetActorLocation(Car->GetActorLocation() + FVector(0, 0, 60), false, nullptr, ETeleportType::TeleportPhysics);
+		// the seat carries everybody on every machine
+		const FTransform At = Car->SeatPlace(Seat);
+		SetActorLocationAndRotation(At.GetLocation() + FVector(0, 0, 96), FRotator(0.0f, At.Rotator().Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 	}
-
-	if (IsBusy())
+	if (!IsLocallyControlled())
 	{
-		Pace(DT);
-		Hands(DT);
+		Others(DT);
 		return;
 	}
-	if (const APlayerController* Pad = Cast<APlayerController>(GetController()))
+
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!bInputReady && Person >= 0)
 	{
-		if (Pad->WasInputKeyJustPressed(EKeys::N))
+		bInputReady = true;
+		BK::Dress(GetFirstPersonMesh(), TEXT("/Game/Birkun/People/SK_HeroArms"), nullptr);
+		if (BKPeople::Dress(GetFirstPersonMesh(), FBKLook::Friend(Person), true))
+		{
+			BKPeople::Give(HandModel, GetFirstPersonMesh());
+			FBKGun::Seat(HandModel, GetGun());
+		}
+		if (USoundBase* Wind = BKAsset::Sound(TEXT("Wind")))
+		{
+			if (UAudioComponent* Air = UGameplayStatics::SpawnSoundAttached(Wind, GetCapsuleComponent(), NAME_None, FVector::ZeroVector, EAttachLocation::KeepRelativeOffset, true, 0.35f))
+			{
+				Air->bAllowSpatialization = false;
+			}
+		}
+		Hold(0);
+	}
+	if (bSlow && (Now >= SlowUntil || !IsUp()))
+	{
+		EndSlow();
+	}
+	HitMark = FMath::Max(0.0f, HitMark - DT);
+	Hurt = FMath::Max(0.0f, Hurt - DT * 0.9f);
+	Dark = FMath::Max(0.0f, Dark - DT);
+
+	WishForward = 0.0f;
+	bWantSprint = false;
+	const bool bBusy = IsBusy();
+	if (PC && !bBusy && !IsDead())
+	{
+		TurnHead(PC);
+		if (PC->WasInputKeyJustPressed(EKeys::N))
 		{
 			SetFly(!bFly);
 		}
 		if (bFly)
 		{
-			Fly(Pad, DeltaSeconds);
-			return;
+			Fly(PC, DeltaSeconds);
+		}
+		else
+		{
+			Keys(PC, DT);
 		}
 	}
-
-	WishForward = 0.0f;
-	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+	if (!bFly && !IsDead())
 	{
-		WishForward = (PC->IsInputKeyDown(EKeys::W) ? 1.0f : 0.0f) - (PC->IsInputKeyDown(EKeys::S) ? 1.0f : 0.0f);
-		Keys(PC, DT);
+		Pace(DT);
+		Hands(DT);
 	}
-	Pace(DT);
-	Hands(DT);
-	Slide(Now);
+	if (bSliding && Now >= SlideUntil)
+	{
+		bSliding = false;
+		GetCharacterMovement()->GroundFriction = SavedFriction;
+		GetCharacterMovement()->BrakingDecelerationWalking = SavedBraking;
+	}
+
+	// tell the others only what has changed
+	FBKShow New = Show;
+	New.bAim = bWantAim || GetWorld()->GetTimeSeconds() < ShotAt + 0.8;
+	New.bFly = bFly;
+	New.bAway = bBusy;
+	New.Pace = static_cast<uint16>(GetCharacterMovement()->MaxWalkSpeed / 10.0f) * 10;
+	New.bTorch = Torch->IsVisible();
+	if (!(New == Sent))
+	{
+		Show = Sent = New;
+		if (!HasAuthority())
+		{
+			ServerShow(New);
+		}
+	}
+}
+
+/** The body of another player */
+void ABKHero::Others(float DT)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	const bool bGun = Show.Item < FBKGun::Num;
+	if (ArmsMesh->IsComponentTickEnabled())
+	{
+		ArmsMesh->SetComponentTickEnabled(false);
+		ArmsMesh->SetVisibility(false, true);
+	}
+	const FRotator Aim = GetBaseAimRotation();
+	Camera->SetWorldRotation(Aim);		// the torch and the flash hang on it
+	Camera->SetRelativeLocation(FVector(0.0f, 0.0f, (Life == EBKLife::Down ? 45.0f : bIsCrouched ? 106.0f : 160.0f) - GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		if (!Car.IsValid())
+		{
+			Body->Rig = EBKRig::Person;
+		}
+		Body->Stance = !bGun ? 0 : FBKGun::Get(Show.Item).IsPistol() ? 2 : 1;
+		Body->Guard = bGun ? FBKGun::Get(Show.Item).Guard : FVector::ZeroVector;
+		Body->bAim = Show.bAim || Now < ShotAt + 0.8;
+		Body->AimPitch = FRotator::NormalizeAxis(Aim.Pitch);
+		Body->bCrouch = bIsCrouched;
+	}
+	const float Speed = static_cast<float>(GetVelocity().Size2D());
+	if (Speed > 60.0f && Now >= NextStep && !Car.IsValid() && !Show.bFly)
+	{
+		NextStep = Now + FMath::GetMappedRangeValueClamped(FVector2f(120.0f, 640.0f), FVector2f(0.62f, 0.33f), Speed);
+		BKAsset::Play(this, FMath::RandBool() ? TEXT("StepA") : TEXT("StepB"), GetActorLocation() - FVector(0, 0, 85), 0.3f, FMath::FRandRange(0.88f, 1.1f), 1400.0f);
+	}
 }
 
 void ABKHero::Pace(float DT)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	const float Speed = static_cast<float>(GetVelocity().Size2D());
-	const bool bSprint = bWantSprint && !bWantAim && !bIsCrouched && WishForward > 0.5f && Stamina > (bSprinting ? 0.0f : 0.15f) && Doing != EDo::Reload && Doing != EDo::Heal;
+	const bool bSprint = IsUp() && bWantSprint && !bWantAim && !bIsCrouched && WishForward > 0.5f && Stamina > (bSprinting ? 0.0f : 0.15f) && Doing != EDo::Reload && Doing != EDo::Heal;
 	bSprinting = bSprint;
 	Stamina = FMath::Clamp(Stamina + (bSprint && Speed > 300.0f ? -DT / 11.0f : DT / (Speed < 20.0f ? 4.0f : 7.0f)), 0.0f, 1.0f);
 	AimAlpha = FMath::FInterpTo(AimAlpha, bWantAim && GetGun() && Doing == EDo::Nothing && !bSprint ? 1.0f : 0.0f, DT, GetGun() && GetGun()->Zoom < 40.0f ? 9.0f : 12.0f);
@@ -1137,12 +1722,12 @@ void ABKHero::Pace(float DT)
 	{
 		Goal = 130.0f;
 	}
-	Move->MaxWalkSpeed = Goal * Heavy * Weak;
+	Move->MaxWalkSpeed = IsDown() ? 1.0f : Goal * Heavy * Weak * (bSlow && !bSlowWorld ? 1.3f : 1.0f);
 	Move->MaxWalkSpeedCrouched = 215.0f;
 
 	// eyes follow the height of the body smoothly
 	const float Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-	EyeHeight = FMath::FInterpTo(EyeHeight, bIsCrouched ? 106.0f : 160.0f, DT, 11.0f);
+	EyeHeight = FMath::FInterpTo(EyeHeight, IsDown() ? 48.0f : bIsCrouched ? 106.0f : 160.0f, DT, IsDown() ? 5.0f : 11.0f);
 	GetFirstPersonCameraComponent()->SetRelativeLocation(FVector(0.0f, 0.0f, EyeHeight - Half));
 
 	// steps
@@ -1174,7 +1759,8 @@ void ABKHero::Pace(float DT)
 	}
 	BKSpring(Dip, DipSpeed, 190.0f, 19.0f, DT);
 
-	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance());
+	if (Body && !Car.IsValid())
 	{
 		Body->Rig = EBKRig::Person;
 		Body->Stance = GetGun() ? (GetGun()->IsPistol() ? 2 : 1) : 0;
@@ -1219,12 +1805,8 @@ void ABKHero::Hands(float DT)
 		const float Slope = FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Line.Z), static_cast<float>(Line.Y)));
 		const FQuat Level(FVector(1, 0, 0), FMath::DegreesToRadians(-Slope));
 		const FVector Rear = Level.RotateVector(Gun->RearSight);
-		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 17.0f : FMath::Max(26.0f, static_cast<float>(Rear.Y) + 13.0f)) - Rear.Y), 0.0f, -Rear.Z);
+		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 17.0f : Gun->Guard.Y < 16.0f ? 40.0f : FMath::Max(26.0f, static_cast<float>(Rear.Y) + 13.0f)) - Rear.Y), 0.0f, -Rear.Z);
 		At.Z -= bPistol ? 0.0f : (Gun->Muzzle.Z - 2.2f) * 0.75f;	// a barrel high above the grip
-		if (Guns[Held].Id == static_cast<int32>(EBKItem::Smg))
-		{
-			At += FVector(-4.0f, -2.5f, 5.5f);	// a short one is held closer to the eyes
-		}
 		At = FMath::Lerp(At, Aim, AimAlpha);
 		Pitch = FMath::Lerp(Pitch, -Slope, AimAlpha);
 		Yaw = FMath::Lerp(Yaw, 0.0f, AimAlpha);
@@ -1261,7 +1843,7 @@ void ABKHero::Hands(float DT)
 	FVector Guard = Gun ? Gun->Guard : FVector(3.0f, 2.0f, -2.0f);
 	if (Doing != EDo::Nothing)
 	{
-		DoTime += DT;
+		DoTime += DT * (bSlow && !bSlowWorld ? 1.45f : 1.0f);
 		const float T = FMath::Clamp(DoTime / FMath::Max(0.05f, DoLength), 0.0f, 1.0f);
 		using namespace BKHand;
 		switch (Doing)
@@ -1311,7 +1893,7 @@ void ABKHero::Hands(float DT)
 			if (T >= 0.3f && !bDoHalf)
 			{
 				bDoHalf = true;
-				ShoveHit();
+				ServerShove(Look.Vector().GetSafeNormal2D());
 			}
 			break;
 		}
@@ -1325,14 +1907,7 @@ void ABKHero::Hands(float DT)
 				bDoHalf = true;
 				--Grenades;
 				HandModel->SetVisibility(false);
-				FActorSpawnParameters Spawn;
-				Spawn.Owner = this;
-				Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-				const FVector Eye = GetFirstPersonCameraComponent()->GetComponentLocation();
-				if (ABKGrenade* Bomb = GetWorld()->SpawnActor<ABKGrenade>(ABKGrenade::StaticClass(), Eye + Look.Vector() * 50.0f, Look, Spawn))
-				{
-					Bomb->Launch(Look.Vector() * 1350.0f + FVector(0, 0, 330) + GetVelocity() * 0.6f, false);
-				}
+				ServerBomb(GetFirstPersonCameraComponent()->GetComponentLocation() + Look.Vector() * 50.0f, Look.Vector() * 1350.0f + FVector(0, 0, 330) + GetVelocity() * 0.6f, false);
 				BKAsset::Play2D(this, TEXT("Swing"), 0.6f, 0.9f);
 			}
 			break;
@@ -1352,7 +1927,7 @@ void ABKHero::Hands(float DT)
 			if (Was == EDo::Heal)
 			{
 				--Medkits;
-				Heal(MaxHP * 0.7f);
+				ServerHeal();
 				Tell(TEXT("Здоровье восстановлено"));
 			}
 			if ((Was == EDo::Heal && Medkits <= 0) || (Was == EDo::Throw && Grenades <= 0))
@@ -1397,7 +1972,7 @@ void ABKHero::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	const FRotator Rattle(FMath::PerlinNoise1D(Clock * 23.0f) * Trauma, FMath::PerlinNoise1D(Clock * 21.0f + 40.0f) * Trauma * 0.7f, FMath::PerlinNoise1D(Clock * 19.0f + 80.0f) * Trauma);
 	if (Car.IsValid())
 	{
-		Car->GetView(OutResult, GetControlRotation(), DT);
+		Car->GetView(OutResult, GetControlRotation(), DT, Seat);
 		OutResult.Rotation += Rattle * 0.6f;
 		return;
 	}
@@ -1412,36 +1987,39 @@ void ABKHero::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	OutResult.Rotation.Roll += LeanView + FMath::Sin(Step) * 0.35f * BobAlpha * Calm;
 	OutResult.Rotation.Pitch += Dip * 0.25f + static_cast<float>(RecoilAngle.X) * 0.03f;
 	OutResult.Rotation += Rattle;
+	if (IsDown())
+	{
+		OutResult.Rotation.Roll += 14.0f;
+	}
 	const float Base = 88.0f + 5.0f * SprintAlpha;
 	OutResult.FOV = FMath::Lerp(Base, Gun ? Gun->Zoom : Base, FMath::SmoothStep(0.0f, 1.0f, AimAlpha));
 }
 
 // ---------------------------------------------------------------- Abilities
 
+/** On the host: while sliding, throws aside everyone in the way */
 void ABKHero::Slide(double Now)
 {
-	if (bSliding && Now >= SlideUntil)
+	ABKDirector* Director = ABKDirector::Get(this);
+	if (!Director)
 	{
-		bSliding = false;
-		GetCharacterMovement()->GroundFriction = SavedFriction;
-		GetCharacterMovement()->BrakingDecelerationWalking = SavedBraking;
+		return;
 	}
-	// while sliding, throw aside everyone in the way
-	if (Now < SlideUntil)
+	const TArray<ABKInfected*> Copy = Director->GetInfected();
+	for (ABKInfected* It : Copy)
 	{
-		if (ABKDirector* Director = ABKDirector::Get(this))
+		if (IsValid(It) && !It->IsDead() && !SlideHits.Contains(It) && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 210.0f)
 		{
-			const TArray<ABKInfected*> Copy = Director->GetInfected();
-			for (ABKInfected* It : Copy)
-			{
-				if (IsValid(It) && !It->IsDead() && !SlideHits.Contains(It) && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 210.0f)
-				{
-					SlideHits.Add(It);
-					It->Knock((It->GetActorLocation() - GetActorLocation()).GetSafeNormal2D() * 800.0f + FVector(0, 0, 350), 1.8f, 35.0f, this);
-				}
-			}
+			SlideHits.Add(It);
+			It->Knock((It->GetActorLocation() - GetActorLocation()).GetSafeNormal2D() * 800.0f + FVector(0, 0, 350), 1.8f, 35.0f, this);
 		}
 	}
+}
+
+void ABKHero::ServerSlide_Implementation()
+{
+	SlideHits.Reset();
+	SlideHitUntil = RealTime() + 0.6;
 }
 
 void ABKHero::UseSlide()
@@ -1449,7 +2027,7 @@ void ABKHero::UseSlide()
 	const double Now = RealTime();
 	ReadyAt[0] = Now + Cooldowns[0];
 	SlideUntil = Now + 0.55;
-	SlideHits.Reset();
+	ServerSlide();
 	if (!bSliding)
 	{
 		bSliding = true;
@@ -1470,14 +2048,18 @@ void ABKHero::UseSlide()
 void ABKHero::UseEcho()
 {
 	ReadyAt[1] = RealTime() + Cooldowns[1];
-	FActorSpawnParameters Params;
-	Params.Owner = this;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	const FVector Look = GetControlRotation().Vector();
-	if (ABKEcho* Phone = GetWorld()->SpawnActor<ABKEcho>(ABKEcho::StaticClass(), GetFirstPersonCameraComponent()->GetComponentLocation() + Look * 45.0f, GetControlRotation(), Params))
+	const FVector Way = GetControlRotation().Vector();
+	ServerPhone(GetFirstPersonCameraComponent()->GetComponentLocation() + Way * 45.0f, Way * 1250.0f + FVector(0, 0, 220.0f));
+	BKAsset::Play2D(this, TEXT("Swing"), 0.6f, 1.2f);
+}
+
+void ABKHero::ServerPhone_Implementation(FVector_NetQuantize At, FVector_NetQuantize Velocity)
+{
+	const FTransform Spot(Velocity.Rotation(), At);
+	if (ABKEcho* Phone = GetWorld()->SpawnActorDeferred<ABKEcho>(ABKEcho::StaticClass(), Spot, this, this, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
 	{
-		Phone->Throw(Look * 1250.0f + FVector(0, 0, 220.0f));
-		BKAsset::Play2D(this, TEXT("Swing"), 0.6f, 1.2f);
+		Phone->Throw(Velocity);
+		Phone->FinishSpawning(Spot);
 		if (ABKDirector* Director = ABKDirector::Get(this))
 		{
 			Director->AddEcho(Phone);
@@ -1491,19 +2073,35 @@ void ABKHero::UseSlow()
 	ReadyAt[2] = Now + Cooldowns[2];
 	SlowUntil = Now + 4.5;
 	bSlow = true;
-	UGameplayStatics::SetGlobalTimeDilation(this, 0.3f);
-	CustomTimeDilation = 2.2f;
+	// alone the whole world slows down, with friends only the own hands and legs get faster
+	bSlowWorld = GetNetMode() == NM_Standalone;
+	if (bSlowWorld)
+	{
+		UGameplayStatics::SetGlobalTimeDilation(this, 0.3f);
+		CustomTimeDilation = 2.2f;
+	}
+	else
+	{
+		SlowUntil = Now + 8.0;
+	}
 }
 
 void ABKHero::EndSlow()
 {
 	bSlow = false;
-	CustomTimeDilation = 1.0f;
-	UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+	if (bSlowWorld)
+	{
+		CustomTimeDilation = 1.0f;
+		UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+	}
 }
 
-void ABKHero::EndPlay(EEndPlayReason::Type EndPlayReason)
+void ABKHero::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (ABKDirector* Director = ABKDirector::Get(this))
+	{
+		Director->Forget(this);
+	}
 	if (bSlow)
 	{
 		EndSlow();

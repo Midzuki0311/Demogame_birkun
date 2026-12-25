@@ -1,4 +1,4 @@
-// Bir kun: cars that can be driven and the metro
+﻿// Bir kun: cars that can be driven and the metro
 
 #pragma once
 
@@ -8,6 +8,7 @@
 
 class ABKFriend;
 class ABKHero;
+class ABKInfected;
 class UAudioComponent;
 class USpotLightComponent;
 struct FMinimalViewInfo;
@@ -33,6 +34,34 @@ struct FBKBody
 	static constexpr int32 Num = 11;
 };
 
+/** Where the car is and how it moves */
+USTRUCT()
+struct FBKDrive
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FVector_NetQuantize10 At = FVector::ZeroVector;
+
+	UPROPERTY()
+	FVector_NetQuantize Velocity = FVector::ZeroVector;
+
+	UPROPERTY()
+	float Yaw = 0.0f;
+
+	UPROPERTY()
+	float Turn = 0.0f;
+
+	UPROPERTY()
+	uint8 Health = 255;
+
+	UPROPERTY()
+	bool bLights = true;
+
+	UPROPERTY()
+	bool bGas = false;
+};
+
 /** A car that works. Drives on its own simple physics: grip, body roll, four wheels that feel the road */
 UCLASS()
 class BIRKUN_API ABKCar : public ABKUse
@@ -53,11 +82,17 @@ public:
 
 	virtual FString GetPrompt(const ABKHero* Hero) const override;
 	virtual void Use(ABKHero* Hero) override;
-	virtual bool CanUse(const ABKHero* Hero) const override { return !Driver.IsValid(); }
+	virtual bool CanUse(const ABKHero* Hero) const override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	/** Place of a seat in the space of the body. 0 is the driver */
+	FTransform SeatPlace(int32 Index) const;
+	ABKHero* GetDriver() const;
 	virtual float GetUseRange() const override { return 330.0f; }
 
-	void Leave();
-	void GetView(FMinimalViewInfo& Out, const FRotator& Look, float DeltaSeconds);
+	/** On the host: one player gets out, with the driver go all friends */
+	void Leave(ABKHero* Who);
+	void GetView(FMinimalViewInfo& Out, const FRotator& Look, float DeltaSeconds, int32 Place);
 	float GetKmh() const;
 	float GetHealth() const { return Health; }
 	bool bInside = false;
@@ -94,10 +129,41 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category="Car")
 	UAudioComponent* Engine;
 
-	TWeakObjectPtr<ABKHero> Driver;
+	/** Who sits where, the first is the driver */
+	UPROPERTY(ReplicatedUsing=OnRep_Crew)
+	TArray<AActor*> Crew;
+
+	UFUNCTION()
+	void OnRep_Crew();
+
+	UPROPERTY(ReplicatedUsing=OnRep_Drive)
+	FBKDrive Drive;
+
+	UFUNCTION()
+	void OnRep_Drive();
+
+	UFUNCTION(Server, Unreliable)
+	void ServerDrive(const FBKDrive& New);
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastHorn();
+
+	UFUNCTION(Server, Unreliable)
+	void ServerHorn();
+
+	void Hum(float Along, float Gas, float DeltaSeconds);
+
+	/** This machine moves the car */
+	bool IsMine() const;
+	void Follow(float DeltaSeconds);
+	void Report();
 
 	UPROPERTY()
-	TArray<ABKFriend*> Riders;
+	TArray<AActor*> Known;
+
+	TMap<TWeakObjectPtr<ABKInfected>, double> Struck;
+	double NextReport = 0.0;
+	double HeardAt = 0.0;
 
 	FVector Velocity = FVector::ZeroVector;
 	float Turn = 0.0f;
@@ -137,7 +203,7 @@ public:
 	UStaticMeshComponent* Gate;
 
 	virtual FString GetPrompt(const ABKHero* Hero) const override;
-	virtual void Use(ABKHero* Hero) override;
+	virtual bool UseHere(ABKHero* Hero) override;
 	virtual float GetUseRange() const override { return 420.0f; }
 	virtual FVector GetUsePoint() const override;
 
