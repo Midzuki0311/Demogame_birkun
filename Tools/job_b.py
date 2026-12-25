@@ -1,0 +1,10 @@
+import unreal as X
+EA=X.EditorAssetLibrary; ML=X.MaterialEditingLibrary; H='/Game/CitySampleCrowd/Character/Shared/Textures/Hair/'
+for n in('Hair_S_BuzzCut_baked','Eyebrows_M_Full_baked','Beard_S_Stubble_baked','Hair_S_PulledBack_baked','Hair_S_HairLoss_baked','Hair_S_AfroFade_baked'):
+    t=EA.load_asset(H+n+'/'+n); print('JOB',n,t and (t.get_class().get_name(),t.get_editor_property('virtual_texture_streaming'),t.blueprint_get_size_x(),str(t.get_editor_property('compression_settings')),t.get_editor_property('srgb')))
+C='/Game/CitySampleCrowd/Character/'
+for p in('Male/m_004/Materials/M_HeadSynthesized','Male/m_002/Materials/LODs/M_HeadSynthesized_LOD1','Male/m_002/Materials/LODs/M_HeadSynthesized_LOD2'):
+    m=EA.load_asset(C+p); print('JOB',p,m.parent.get_path_name(),[(str(q),(ML.get_material_instance_texture_parameter_value(m,q) or m).get_name()) for q in ML.get_texture_parameter_names(m) if 'Attr' in str(q) or 'Foll' in str(q)],[(str(q),round(ML.get_material_instance_scalar_parameter_value(m,q),2)) for q in ML.get_scalar_parameter_names(m) if 'Baked' in str(q) or 'Hair' in str(q)],[(str(q),ML.get_material_instance_static_switch_parameter_value(m,q)) for q in ML.get_static_switch_parameter_names(m)])
+for p in('Male/m_004/Hair/Hair/Hair_S_PulledBack_CardsMesh_Group0_LOD0','Male/m_002/Hair/Hair/Hair_S_CurlyFade_Cards/Hair_S_CurlyFade_CardsMesh_Group0_LOD0','Male/m_006/Hair/Hair/Hair_S_HairLoss_Modified/Hair_S_HairLoss_CardsMesh_Group0_LOD0','Male/m_002/Hair/Hair/Beard_S_Full_CardsMesh_Group0_LOD0','Female/f_002/Hair/Hair/Hair_S_Pixie_CardsMesh_Group0_LOD0','Female/f_003/Hair/Hair/Hair_S_LowPonytail_CardsMesh_Group0_LOD0','Female/f_004/Hair/Hair/Hair_S_Updo_CardsMesh_Group0_LOD0','Female/f_005/Hair/Hair/Hair_M_BobCurly_CardsMesh_Group0_LOD0'):
+    m=EA.load_asset(C+p); print('JOB',p.split('/')[-1],[s.material_interface.get_path_name() if s.material_interface else None for s in m.static_materials],m.get_num_triangles(0))
+print('JOB',[a for a in EA.list_assets(C+'Shared/Materials/MetaHuman',True) if 'Hair' in a or 'PulledBack' in a])
