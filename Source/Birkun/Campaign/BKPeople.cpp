@@ -79,6 +79,7 @@ namespace BKPeople
 	{
 		M->SetVectorParameterValue(TEXT("A_CrowdColor_main"), C);
 		M->SetVectorParameterValue(TEXT("A_CrowdColor_var"), C * 0.92f);
+		M->SetScalarParameterValue(TEXT("A_FuzzAmount"), 0.2f);		// dark cloth stays dark under a lamp
 	}
 
 	static void Paint(USkeletalMeshComponent* Mesh, const FBKLook& L)

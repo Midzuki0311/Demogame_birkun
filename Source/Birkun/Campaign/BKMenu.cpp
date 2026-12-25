@@ -1,6 +1,8 @@
-﻿// Bir kun: menu, prologue, notes of the doctor, ending and settings
+// Bir kun: menu, prologue, notes of the doctor, ending and settings
 
 #include "BKCampaign.h"
+
+#include "Components/PointLightComponent.h"
 
 #include "AudioDevice.h"
 #include "BKRide.h"
@@ -75,11 +77,23 @@ ABKNote::ABKNote()
 	Sheet = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Sheet"));
 	RootComponent = Sheet;
 	Sheet->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	// a faint light, so that the page is not lost among the litter
+	Glow = CreateDefaultSubobject<UPointLightComponent>(TEXT("Glow"));
+	Glow->SetupAttachment(Sheet);
+	Glow->SetUsingAbsoluteScale(true);
+	Glow->SetUsingAbsoluteRotation(true);
+	Glow->SetIntensityUnits(ELightUnits::Candelas);
+	Glow->SetIntensity(3.5f);
+	Glow->SetAttenuationRadius(320.0f);
+	Glow->SetLightColor(FLinearColor(1.0f, 0.86f, 0.62f));
+	Glow->SetCastShadows(false);
 }
 
 void ABKNote::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
+	Glow->SetWorldLocation(GetActorLocation() + FVector(0, 0, 55));
 	if (!Sheet->GetStaticMesh())
 	{
 		Sheet->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));

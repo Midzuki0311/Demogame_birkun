@@ -112,6 +112,11 @@ public:
 	UPROPERTY(VisibleAnywhere, Category="Note")
 	UStaticMeshComponent* Sheet;
 
+	UPROPERTY(VisibleAnywhere, Category="Note")
+	UPointLightComponent* Glow;
+
+	virtual float GetUseRange() const override { return 260.0f; }
+
 	virtual FString GetPrompt(const ABKHero* Hero) const override;
 	virtual void Use(ABKHero* Hero) override;
 	virtual void OnConstruction(const FTransform& Transform) override;

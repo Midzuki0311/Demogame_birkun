@@ -1792,6 +1792,22 @@ void ABKHUD::DrawHUD()
 		}
 	}
 
+	// pages of the diary that are still not read
+	if (const ABKHero* Me = Director->GetHero())
+	{
+		for (TActorIterator<ABKNote> It(GetWorld()); It; ++It)
+		{
+			if (Director->Save && (Director->Save->Pages & (1 << It->Page)) == 0 && FVector::Dist(It->GetActorLocation(), Me->GetActorLocation()) < 2600.0f)
+			{
+				const FVector P = Project(It->GetActorLocation() + FVector(0, 0, 45));
+				if (P.Z > 0.0f)
+				{
+					Text(TEXT("Лист дневника"), P.X, P.Y, 10, FLinearColor(1.0f, 0.86f, 0.55f), true);
+				}
+			}
+		}
+	}
+
 	// friends
 	float Y = H - 345.0f * S;
 	for (const ABKFriend* It : Director->GetFriends())
