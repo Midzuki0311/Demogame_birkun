@@ -1,4 +1,4 @@
-﻿// Bir kun: cars that can be driven and the metro
+// Bir kun: cars that can be driven and the metro
 
 #include "BKRide.h"
 
@@ -19,17 +19,17 @@
 const FBKBody& FBKBody::Get(int32 Index)
 {
 	static const FBKBody All[Num] = {
-		{ TEXT("Hatch"),   TEXT("Малолитражка"),        3.64f, 1.60f, 1.52f, 2.37f, 1.40f, 0.285f, 0.75f, 150.0f, 3.0f, 1.22f, 0.02f },
-		{ TEXT("Mini"),    TEXT("Старая малолитражка"), 3.50f, 1.50f, 1.49f, 2.34f, 1.31f, 0.265f, 0.65f, 135.0f, 2.6f, 1.20f, 0.02f },
-		{ TEXT("SedanA"),  TEXT("Седан"),               4.48f, 1.74f, 1.51f, 2.62f, 1.50f, 0.310f, 1.00f, 170.0f, 3.4f, 1.21f, 0.10f },
-		{ TEXT("SedanB"),  TEXT("Седан"),               4.52f, 1.73f, 1.45f, 2.60f, 1.48f, 0.305f, 1.05f, 175.0f, 3.4f, 1.17f, 0.10f },
-		{ TEXT("SedanC"),  TEXT("Компактный седан"),    4.47f, 1.73f, 1.47f, 2.60f, 1.50f, 0.310f, 0.95f, 180.0f, 3.8f, 1.18f, 0.12f },
-		{ TEXT("SedanL"),  TEXT("Большой седан"),       4.92f, 1.85f, 1.47f, 2.83f, 1.59f, 0.335f, 1.30f, 215.0f, 4.6f, 1.18f, 0.14f },
-		{ TEXT("Van"),     TEXT("Микроавтобус"),        3.49f, 1.40f, 1.90f, 1.84f, 1.21f, 0.270f, 0.80f, 115.0f, 2.3f, 1.52f, 0.86f },
-		{ TEXT("Cross"),   TEXT("Кроссовер"),           4.27f, 1.79f, 1.63f, 2.57f, 1.54f, 0.335f, 1.15f, 180.0f, 3.7f, 1.34f, 0.08f },
-		{ TEXT("Exec"),    TEXT("Премиальный седан"),   4.95f, 1.87f, 1.46f, 2.96f, 1.61f, 0.350f, 1.45f, 245.0f, 5.8f, 1.17f, 0.10f },
-		{ TEXT("Suv"),     TEXT("Внедорожник"),         4.93f, 1.97f, 1.75f, 2.98f, 1.68f, 0.375f, 1.80f, 225.0f, 5.0f, 1.46f, 0.12f },
-		{ TEXT("Electro"), TEXT("Электромобиль"),       4.98f, 1.91f, 1.49f, 2.92f, 1.64f, 0.350f, 1.55f, 200.0f, 6.8f, 1.18f, 0.12f },
+		{ TEXT("06"), TEXT("Купе"), 4.370f, 1.800f, 1.380f, 2.390f, 1.520f, 0.335f, 0.900f, 185.000f, 4.200f, 1.100f, 0.020f },
+		{ TEXT("07"), TEXT("Компактный седан"), 4.410f, 1.850f, 1.430f, 2.725f, 1.500f, 0.315f, 0.950f, 180.000f, 3.800f, 1.140f, 0.050f },
+		{ TEXT("03"), TEXT("Седан"), 5.400f, 1.950f, 1.520f, 2.975f, 1.620f, 0.355f, 1.150f, 190.000f, 3.900f, 1.200f, 0.120f },
+		{ TEXT("02"), TEXT("Внедорожник"), 4.790f, 1.920f, 1.760f, 2.815f, 1.600f, 0.355f, 1.450f, 180.000f, 3.800f, 1.450f, 0.100f },
+		{ TEXT("05"), TEXT("Кроссовер"), 4.520f, 1.850f, 1.700f, 2.810f, 1.440f, 0.355f, 1.150f, 175.000f, 3.600f, 1.380f, 0.150f },
+		{ TEXT("12"), TEXT("Такси"), 5.400f, 1.950f, 1.600f, 2.975f, 1.620f, 0.355f, 1.150f, 190.000f, 3.900f, 1.200f, 0.120f },
+		{ TEXT("01"), TEXT("Минивэн"), 4.790f, 1.980f, 1.860f, 3.000f, 1.600f, 0.355f, 1.350f, 165.000f, 3.300f, 1.500f, 0.350f },
+		{ TEXT("05"), TEXT("Кроссовер"), 4.520f, 1.850f, 1.700f, 2.810f, 1.440f, 0.355f, 1.150f, 175.000f, 3.600f, 1.380f, 0.150f },
+		{ TEXT("13"), TEXT("Патрульная машина"), 5.520f, 1.950f, 1.600f, 2.975f, 1.620f, 0.355f, 1.200f, 215.000f, 4.800f, 1.200f, 0.120f },
+		{ TEXT("02"), TEXT("Внедорожник"), 4.790f, 1.920f, 1.760f, 2.815f, 1.600f, 0.355f, 1.450f, 180.000f, 3.800f, 1.450f, 0.100f },
+		{ TEXT("04"), TEXT("Пикап"), 5.550f, 2.050f, 1.840f, 3.430f, 1.600f, 0.395f, 1.700f, 175.000f, 3.900f, 1.500f, 0.450f },
 	};
 	return All[FMath::Clamp(Index, 0, Num - 1)];
 }
@@ -51,6 +51,11 @@ ABKCar::ABKCar()
 	Shape = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Shape"));
 	Shape->SetupAttachment(Sprung);
 	Shape->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	Glass = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Glass"));
+	Glass->SetupAttachment(Sprung);
+	Glass->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Glass->SetCastShadow(false);
 
 	for (int32 i = 0; i < 4; ++i)
 	{
@@ -79,32 +84,34 @@ ABKCar::ABKCar()
 void ABKCar::Build()
 {
 	const FBKBody& B = FBKBody::Get(Body);
-	const FString Path = FString::Printf(TEXT("/Game/Birkun/Cars/SM_CAR_%s"), B.Id);
+	const FString Id(B.Id);
+	const TCHAR* Kind = Id == TEXT("01") || Id == TEXT("09") ? TEXT("Van") : Id == TEXT("04") ? TEXT("Truck") : TEXT("Car");
+	const FString Path = FString::Printf(TEXT("/Game/CitySampleVehicles/vehicle%s_%s/Mesh/SM_"), *Id, Kind);
+	const FString Name = FString::Printf(TEXT("veh%s_vehicle%s"), Kind, *Id);
 	// the box floats above the ground, so kerbs do not stop the car
 	const float Low = 34.0f;
 	const float Half = (B.Height * 100.0f - Low) * 0.5f;
 	Box->SetBoxExtent(FVector(B.Length * 50.0f - 4.0f, B.Width * 50.0f - 2.0f, Half));
 	Sprung->SetRelativeLocation(FVector(0.0f, 0.0f, -Half - Low));
-	if (UStaticMesh* Mesh = BKAsset::Mesh(Path + TEXT("_Body")))
+	if (UStaticMesh* Mesh = BKAsset::Mesh(Path + Name + TEXT("_No_Wheel")))
 	{
 		Shape->SetStaticMesh(Mesh);
-		if (UMaterialInterface* Colour = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/Birkun/Cars/Mat/MC_Paint_%d"), Paint), nullptr, LOAD_NoWarn | LOAD_Quiet))
+		static const TCHAR* const Paints[6] = { TEXT("white"), TEXT("silver"), TEXT("black"), TEXT("grey"), TEXT("blue"), TEXT("red") };
+		UMaterialInterface* Colour = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/Birkun/Cars10/Mat/MI_P_%s_%s"), *Id, Paints[FMath::Clamp(Paint, 0, 5)]), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		const int32 Slot = Shape->GetMaterialIndex(FName("veh_carPaint"));
+		if (Colour && Slot != INDEX_NONE && Id != TEXT("12") && Id != TEXT("13"))
 		{
-			const int32 Slot = Shape->GetMaterialIndex(FName("CR_Paint"));
-			if (Slot != INDEX_NONE)
-			{
-				Shape->SetMaterial(Slot, Colour);
-			}
+			Shape->SetMaterial(Slot, Colour);
 		}
 	}
-	UStaticMesh* Wheel = BKAsset::Mesh(Path + TEXT("_Wheel"));
+	Glass->SetStaticMesh(BKAsset::Mesh(Path + TEXT("All_Trans_") + Name));
+	static const TCHAR* const Corners[4] = { TEXT("Wheel_Front_L_"), TEXT("Wheel_Front_R_"), TEXT("Wheel_Rear_L_"), TEXT("Wheel_Rear_R_") };
 	for (int32 i = 0; i < 4; ++i)
 	{
-		const bool bFront = i < 2;
-		const bool bRight = i % 2 == 1;
+		// every wheel is modelled in its place on the car
+		UStaticMesh* Wheel = BKAsset::Mesh(Path + Corners[i] + Name);
 		Wheels[i]->SetStaticMesh(Wheel);
-		Wheels[i]->SetRelativeLocation(FVector(B.Base * (bFront ? 50.0f : -50.0f), B.Track * (bRight ? 50.0f : -50.0f), B.Wheel * 100.0f - Half - Low));
-		Wheels[i]->SetRelativeRotation(FRotator(0.0f, bRight ? 0.0f : 180.0f, 0.0f));
+		Wheels[i]->SetRelativeLocationAndRotation(FVector(0.0f, 0.0f, -Half - Low), FRotator::ZeroRotator);
 	}
 	for (int32 i = 0; i < 2; ++i)
 	{
@@ -123,6 +130,7 @@ void ABKCar::BeginPlay()
 	Super::BeginPlay();
 	Build();
 	Yaw = GetActorRotation().Yaw;
+	Feel(1.0f);		// stands on its own wheels from the start
 	if (USoundBase* Loop = BKAsset::Sound(TEXT("Engine")))
 	{
 		Engine->SetSound(Loop);
@@ -462,14 +470,11 @@ void ABKCar::Feel(float DT)
 
 	for (int32 i = 0; i < 4; ++i)
 	{
-		const bool bRight = i % 2 == 1;
 		const float Lift = FMath::Clamp(Ground[i] - (Height - Half - Low), -12.0f, 16.0f);
 		Hang[i] = FMath::FInterpTo(Hang[i], Lift, DT, 22.0f);
-		FVector Place = Wheels[i]->GetRelativeLocation();
-		Place.Z = B.Wheel * 100.0f - Half - Low + Hang[i];
-		const float Side = (i < 2 ? Turn : 0.0f) + (bRight ? 0.0f : 180.0f);
-		const FQuat Rolled = FQuat(FRotator(0.0f, Side, 0.0f)) * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(bRight ? Spin : -Spin));
-		Wheels[i]->SetRelativeLocationAndRotation(Place, Rolled);
+		const FVector Hub = Wheels[i]->GetStaticMesh() ? Wheels[i]->GetStaticMesh()->GetBounds().Origin : FVector::ZeroVector;
+		const FQuat Rolled = FQuat(FRotator(0.0f, i < 2 ? Turn : 0.0f, 0.0f)) * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(Spin));
+		Wheels[i]->SetRelativeLocationAndRotation(Hub + FVector(0.0f, 0.0f, -Half - Low + Hang[i]) - Rolled.RotateVector(Hub), Rolled);
 	}
 }
 

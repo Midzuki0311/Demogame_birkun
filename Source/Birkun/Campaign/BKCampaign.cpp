@@ -1,4 +1,4 @@
-﻿// Bir kun: campaign gameplay
+// Bir kun: campaign gameplay
 
 #include "BKCampaign.h"
 
@@ -22,6 +22,8 @@
 #include "Engine/Canvas.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/Font.h"
+#include "BKPeople.h"
+#include "BKTest.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -234,7 +236,6 @@ void ABKInfected::Setup(EBKInfectedType InType, bool bInHunting)
 		HitDamage = 22.0f;
 		Move->MaxWalkSpeed = FMath::FRandRange(400.0f, 540.0f);
 		SetActorScale3D(FVector(FMath::FRandRange(0.94f, 1.04f)));
-		BK::Dress(GetMesh(), *BK::Citizen(), nullptr);
 		break;
 
 	case EBKInfectedType::Runner:
@@ -245,7 +246,6 @@ void ABKInfected::Setup(EBKInfectedType InType, bool bInHunting)
 		SightRange = 6000.0f;
 		bHunting = true;
 		SetActorScale3D(FVector(FMath::FRandRange(0.95f, 1.02f)));
-		BK::Dress(GetMesh(), *BK::Citizen(), nullptr);
 		break;
 
 	case EBKInfectedType::Strong:
@@ -256,8 +256,27 @@ void ABKInfected::Setup(EBKInfectedType InType, bool bInHunting)
 		SightRange = 7000.0f;
 		bHunting = true;
 		SetActorScale3D(FVector(1.07f, 1.07f, 1.05f));
-		BK::Dress(GetMesh(), *BK::Citizen(), nullptr);
 		break;
+	}
+
+	FRandomStream Dice(FMath::Rand());
+	FBKLook Look = FBKLook::Random(Dice, true);
+	if (Type == EBKInfectedType::Strong)
+	{
+		Look.bWoman = false;
+		Look.Build = 1;
+		Look.Top = Dice.FRand() < 0.5f ? TEXT("buttonOpen") : TEXT("crewneck");
+		Look.Legs = TEXT("jeans_belt");
+		Look.Shoes = TEXT("oxfords");
+		Look.Hair = Dice.FRand() < 0.5f ? 0 : 4;
+	}
+	if (!BKPeople::Dress(GetMesh(), Look))
+	{
+		BK::Dress(GetMesh(), *BK::Citizen(), nullptr);
+	}
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = EBKRig::Zombie;
 	}
 }
 
@@ -523,13 +542,13 @@ void ABKInfected::Die(const FVector& Impulse)
 	PoolAt = GetWorld()->GetTimeSeconds() + 1.6;
 	BKAsset::Play(this, TEXT("Die"), GetActorLocation(), 0.8f, Type == EBKInfectedType::Strong ? 0.75f : FMath::FRandRange(0.85f, 1.2f), 3500.0f);
 	Tags.Add(FName("Dead"));
-	GetMesh()->SetVisibility(true);
 	if (AAIController* AI = Cast<AAIController>(GetController()))
 	{
 		AI->StopMovement();
 	}
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	GetCharacterMovement()->DisableMovement();
+	BKPeople::Rest(GetMesh());
 	GetMesh()->SetCollisionProfileName(FName("Ragdoll"));
 	GetMesh()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	GetMesh()->SetSimulatePhysics(true);
@@ -615,11 +634,63 @@ void ABKFriend::Setup(EBKFriend InWho)
 		break;
 	}
 	HP = MaxHP;
-	BK::Dress(GetMesh(), *FString::Printf(TEXT("/Game/Birkun/People/SK_Friend_%d"), static_cast<int32>(Who)), *FString::Printf(TEXT("/Game/Birkun/Characters/MI_Friend_%d"), static_cast<int32>(Who)));
+	const FString Model = FString::Printf(TEXT("/Game/Birkun/People/SK_Friend_%d"), static_cast<int32>(Who));
+	BK::Dress(GetMesh(), *Model, *FString::Printf(TEXT("/Game/Birkun/Characters/MI_Friend_%d"), static_cast<int32>(Who)));
 	static const TCHAR* const FaceNames[] = { TEXT("Asadbek"), TEXT("Aiti"), TEXT("Amirbek"), TEXT("Kamron") };
 	if (!bFaceOn && static_cast<int32>(Who) < UE_ARRAY_COUNT(FaceNames))
 	{
 		bFaceOn = BK::WearFace(this, GetMesh(), *FString::Printf(TEXT("/Game/Birkun/People/SK_Friend_%d"), static_cast<int32>(Who)), FaceNames[static_cast<int32>(Who)]);
+	}
+	if (!bFaceOn)
+	{
+		FBKLook Look;
+		Look.Seed = 0.1f + 0.2f * static_cast<int32>(Who);
+		Look.Dark = 0.95f;
+		Look.Skin = FVector2f(0.55f, 0.42f);
+		switch (Who)
+		{
+		case EBKFriend::Skripach:
+			Look.Face = 3;
+			Look.Top = TEXT("buttonOpen_blazer");
+			Look.Legs = TEXT("slacks_belt");
+			Look.Jacket = FLinearColor(0.012f, 0.012f, 0.014f);
+			Look.Trousers = FLinearColor(0.012f, 0.012f, 0.014f);
+			Look.Shirt = FLinearColor(0.60f, 0.60f, 0.58f);
+			Look.Hair = 2;
+			break;
+		case EBKFriend::Aiti:
+			Look.Face = 3;
+			Look.Top = TEXT("crewneck");
+			Look.Legs = TEXT("jeansLong");
+			Look.Shoes = TEXT("loafers");
+			Look.Shirt = FLinearColor(0.10f, 0.12f, 0.15f);
+			Look.Hair = 0;
+			Look.Beard = 1;
+			Look.Build = 2;
+			break;
+		case EBKFriend::Amirbek:
+			Look.Face = 4;
+			Look.Build = 1;
+			Look.Top = TEXT("buttonOpen");
+			Look.Legs = TEXT("jeans_belt");
+			Look.Shirt = FLinearColor(0.16f, 0.025f, 0.02f);
+			Look.Hair = 0;
+			Look.Beard = 2;
+			break;
+		case EBKFriend::Kamronbek:
+			Look.Face = 2;
+			Look.Top = TEXT("turtleneck_blazer");
+			Look.Legs = TEXT("jeansLong_belt");
+			Look.Jacket = FLinearColor(0.03f, 0.075f, 0.035f);
+			Look.Shirt = FLinearColor(0.02f, 0.045f, 0.022f);
+			Look.Hair = 0;
+			Look.Beard = 0;
+			break;
+		}
+		if (BKPeople::Dress(GetMesh(), Look))
+		{
+			BKPeople::Give(Gun, GetMesh());
+		}
 	}
 	static const EBKItem Arms[4] = { EBKItem::Smg, EBKItem::Carbine, EBKItem::Shotgun, EBKItem::Rifle };
 	GunId = static_cast<int32>(Arms[static_cast<int32>(Who) % 4]);
@@ -1174,6 +1245,7 @@ ABKDirector* ABKDirector::Get(const UObject* WorldContext)
 void ABKDirector::BeginPlay()
 {
 	Super::BeginPlay();
+	MaxAlive = FMath::Min(MaxAlive, 20);	// every one of them is a heavy scanned person
 	GBKDirector = this;
 	const double Now = GetWorld()->GetTimeSeconds();
 	NextHorde = Now + 50.0;
@@ -1181,6 +1253,7 @@ void ABKDirector::BeginPlay()
 	NextAmbient = Now + 1.0;
 
 	Boot();
+	ABKTest::Start(GetWorld());
 }
 
 void ABKDirector::Say(const FString& InText, float Seconds)

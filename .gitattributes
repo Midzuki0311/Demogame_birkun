@@ -3,3 +3,4 @@
 *.h text
 *.cs text
 *.md text
+Content/Birkun/Props/Mesh/SM_PH_TreeA.uasset filter=lfs diff=lfs merge=lfs -text

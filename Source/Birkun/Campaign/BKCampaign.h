@@ -1,4 +1,4 @@
-﻿// Bir kun: campaign gameplay (infected, friends, hero abilities, director, HUD)
+// Bir kun: campaign gameplay (infected, friends, hero abilities, director, HUD)
 
 #pragma once
 
@@ -481,7 +481,7 @@ public:
 	TArray<FVector> Checkpoints;
 
 	UPROPERTY(EditAnywhere, Category="Campaign")
-	int32 MaxAlive = 28;
+	int32 MaxAlive = 20;
 
 	UPROPERTY(EditAnywhere, Category="Campaign")
 	int32 HordeSize = 14;

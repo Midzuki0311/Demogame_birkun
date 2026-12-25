@@ -14,3 +14,13 @@ Plugins/EngineWire/
 *.tmp
 .env
 *.bak*
+
+# free packs from Epic: download them from Fab, see README
+Content/CitySampleCrowd/
+Content/CitySampleVehicles/
+Content/FPS_Weapon_Bundle/
+Content/MetaHumans/
+Content/Birkun/Cars10/Wreck/
+!Build/
+Build/*
+!Build/Windows/

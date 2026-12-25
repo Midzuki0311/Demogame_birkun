@@ -83,6 +83,9 @@ protected:
 	UStaticMeshComponent* Shape;
 
 	UPROPERTY(VisibleAnywhere, Category="Car")
+	UStaticMeshComponent* Glass;
+
+	UPROPERTY(VisibleAnywhere, Category="Car")
 	UStaticMeshComponent* Wheels[4];
 
 	UPROPERTY(VisibleAnywhere, Category="Car")

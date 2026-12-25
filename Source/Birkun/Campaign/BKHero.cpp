@@ -1,8 +1,9 @@
-﻿// Bir kun: Mirfayz. Movement, guns in the hands, abilities, cars and metro
+// Bir kun: Mirfayz. Movement, guns in the hands, abilities, cars and metro
 
 #include "BKCampaign.h"
 
 #include "BKAnim.h"
+#include "BKPeople.h"
 #include "BKGuns.h"
 #include "BKRide.h"
 #include "Animation/AnimSequence.h"
@@ -237,7 +238,8 @@ void ABKHero::ShowHeld()
 	UStaticMesh* Model = Path.IsEmpty() ? nullptr : BKAsset::Mesh(Path);
 	HandModel->SetStaticMesh(Model);
 	BodyModel->SetStaticMesh(Model);
-	GetFirstPersonMesh()->SetVisibility(Model != nullptr && !Car.IsValid());
+	GetFirstPersonMesh()->SetVisibility(Model != nullptr && !Car.IsValid(), true);
+	Spark->SetVisibility(false);
 	HandModel->SetVisibility(!Car.IsValid());
 	Bloom = 0.0f;
 }
@@ -1039,7 +1041,24 @@ void ABKHero::Tick(float DeltaSeconds)
 		bDressed = true;
 		BK::Dress(GetFirstPersonMesh(), TEXT("/Game/Birkun/People/SK_HeroArms"), nullptr);
 		BK::Dress(GetMesh(), TEXT("/Game/Birkun/People/SK_Hero"), nullptr);
-		BK::WearFace(this, GetMesh(), TEXT("/Game/Birkun/People/SK_Hero"), TEXT("Mirfayz"));
+		FBKLook Look;
+		Look.Face = 4;
+		Look.Top = TEXT("buttonDown_tie_blazer");
+		Look.Legs = TEXT("slacks_belt");
+		Look.Jacket = Look.Trousers = FLinearColor(0.012f, 0.022f, 0.065f);
+		Look.Shirt = FLinearColor(0.60f, 0.61f, 0.62f);
+		Look.Hair = 0;
+		Look.Dark = 0.95f;
+		Look.Seed = 0.33f;
+		if (BKPeople::Dress(GetFirstPersonMesh(), Look, true))
+		{
+			BKPeople::Give(HandModel, GetFirstPersonMesh());
+		}
+		if (!BK::WearFace(this, GetMesh(), TEXT("/Game/Birkun/People/SK_Hero"), TEXT("Mirfayz")) && BKPeople::Dress(GetMesh(), Look))
+		{
+			BKPeople::Give(BodyModel, GetMesh());
+		}
+		ShowHeld();
 	}
 	if (bSlow && (Now >= SlowUntil || IsDead()))
 	{
@@ -1202,6 +1221,10 @@ void ABKHero::Hands(float DT)
 		const FVector Rear = Level.RotateVector(Gun->RearSight);
 		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 17.0f : FMath::Max(26.0f, static_cast<float>(Rear.Y) + 13.0f)) - Rear.Y), 0.0f, -Rear.Z);
 		At.Z -= bPistol ? 0.0f : (Gun->Muzzle.Z - 2.2f) * 0.75f;	// a barrel high above the grip
+		if (Guns[Held].Id == static_cast<int32>(EBKItem::Smg))
+		{
+			At += FVector(-4.0f, -2.5f, 5.5f);	// a short one is held closer to the eyes
+		}
 		At = FMath::Lerp(At, Aim, AimAlpha);
 		Pitch = FMath::Lerp(Pitch, -Slope, AimAlpha);
 		Yaw = FMath::Lerp(Yaw, 0.0f, AimAlpha);
@@ -1351,7 +1374,9 @@ void ABKHero::Hands(float DT)
 	Arms->Rig = EBKRig::Arms;
 	Arms->Stance = bPistol || bThing ? 2 : 1;
 	Arms->ArmsGun = BKHand::Place(At, Pitch, Yaw, Roll);
-	Arms->ArmsLeft = UBKAnim::LeftHand(bPistol && Doing != EDo::Reload, Guard);
+	Arms->bPalms = bPistol && Doing != EDo::Reload;
+	Arms->Guard = Guard;
+	Arms->ArmsLeft = UBKAnim::LeftHand(Arms->bPalms, Guard);
 
 	// a scope covers the eye, the gun itself is not needed then
 	const bool bScope = Gun && Gun->Zoom < 40.0f && AimAlpha > 0.86f;

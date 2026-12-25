@@ -13,7 +13,8 @@ enum class EBKRig : uint8
 	Person,
 	Zombie,
 	Arms,
-	Seat
+	Seat,
+	Face
 };
 
 struct FBKLayer
@@ -48,6 +49,12 @@ struct FBKFrame
 	float Bend = 0.0f;
 	FVector Flinch = FVector::ZeroVector;
 	bool bWheel = false;
+	bool bPistol = false;
+	FVector Guard = FVector::ZeroVector;
+	TArray<FTransform> Lead;
+	TArray<int32> Map;
+	float Jaw = 0.0f;
+	FQuat Skull = FQuat::Identity;
 };
 
 UCLASS(Transient)
@@ -87,6 +94,10 @@ public:
 	/** Arms only: the gun and the left hand relative to it */
 	FTransform ArmsGun = FTransform::Identity;
 	FTransform ArmsLeft = FTransform::Identity;
+	bool bPalms = false;
+
+	/** Face only: the body it sits on */
+	TWeakObjectPtr<USkeletalMeshComponent> Lead;
 
 	FBKFrame Frame;
 

@@ -1,4 +1,4 @@
-﻿// Bir kun: own animation
+// Bir kun: own animation
 
 #include "BKAnim.h"
 
@@ -9,6 +9,7 @@
 #include "BoneContainer.h"
 #include "BonePose.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/IConsoleManager.h"
@@ -17,6 +18,12 @@
 static TAutoConsoleVariable<float> CVarBendA(TEXT("bk.BendA"), 34.0f, TEXT("Fingers of the left hand"));
 static TAutoConsoleVariable<float> CVarBendB(TEXT("bk.BendB"), 46.0f, TEXT("Fingers of the left hand"));
 static TAutoConsoleVariable<float> CVarBendC(TEXT("bk.BendC"), 28.0f, TEXT("Fingers of the left hand"));
+
+static TAutoConsoleVariable<float> CVarThumb(TEXT("bk.Thumb"), 48.0f, TEXT("Left hand: the thumb goes down to the gun"));
+static TAutoConsoleVariable<float> CVarPalmA(TEXT("bk.PalmA"), 0.75f, TEXT("Left hand: how much the fingers go across the gun"));
+static TAutoConsoleVariable<float> CVarPalmB(TEXT("bk.PalmB"), 0.10f, TEXT("Left hand: fingers up"));
+static TAutoConsoleVariable<float> CVarPalmC(TEXT("bk.PalmC"), 0.35f, TEXT("Left hand: the palm leans to the right"));
+static TAutoConsoleVariable<float> CVarPalmD(TEXT("bk.PalmD"), 4.2f, TEXT("Left hand: distance from the middle of the gun to the hand bones"));
 
 namespace BKRig
 {
@@ -113,9 +120,42 @@ namespace BKRig
 				}
 			}
 			const FVector Along = (At(Fingers[1][0]) - At(TEXT("hand_l"))).GetSafeNormal();
-			Turn(Thumb[0], Along, -14.0f * Amount);
-			Turn(Thumb[1], Across, -12.0f * Amount);
-			Turn(Thumb[2], Across, -22.0f * Amount);
+			// the thumb lies along the barrel
+			Turn(Thumb[0], Across, CVarThumb.GetValueOnAnyThread() * Amount);
+			Turn(Thumb[0], Along, -8.0f * Amount);
+			Turn(Thumb[1], Across, 6.0f * Amount);
+			Turn(Thumb[2], Across, 10.0f * Amount);
+		}
+
+		/** Place of a finger relative to the hand in the pose the model was made in */
+		FVector InHand(const FName& Name, int32 Hand) const
+		{
+			FTransform Out = FTransform::Identity;
+			for (int32 i = Find(Name); i != INDEX_NONE && i != Hand; i = Parent(i))
+			{
+				Out = Out * BC.GetRefPoseTransform(FCompactPoseBoneIndex(i));
+			}
+			return Out.GetLocation();
+		}
+
+		/** The left hand under the gun: the palm looks up, the fingers go across the barrel. Works for any skeleton */
+		FTransform Support(const FTransform& Gun, const FVector& Guard) const
+		{
+			const int32 Hand = Find(TEXT("hand_l"));
+			if (Hand == INDEX_NONE)
+			{
+				return Gun;
+			}
+			const FVector Middle = InHand(TEXT("middle_01_l"), Hand);
+			const FVector Along = Middle.GetSafeNormal();
+			const FVector Across = (InHand(TEXT("pinky_01_l"), Hand) - InHand(TEXT("index_01_l"), Hand)).GetSafeNormal();
+			const FVector Palm = FVector::CrossProduct(Along, Across).GetSafeNormal();
+			const FQuat Mine = FRotationMatrix::MakeFromXZ(Along, Palm).ToQuat();
+			const FVector Fingers = FVector(-CVarPalmA.GetValueOnAnyThread(), 1.0f, CVarPalmB.GetValueOnAnyThread()).GetSafeNormal();
+			const FVector Up = FVector(-CVarPalmC.GetValueOnAnyThread(), 0.0f, 1.0f).GetSafeNormal();
+			const FQuat Goal = FRotationMatrix::MakeFromXZ(Fingers, Up).ToQuat() * Mine.Inverse();
+			const FVector Centre = Middle * 0.78f + Palm * CVarPalmD.GetValueOnAnyThread();
+			return FTransform(Goal, Guard - Goal.RotateVector(Centre)) * Gun;
 		}
 
 		FVector At(const FName& Name) const
@@ -216,6 +256,7 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		case EBKRig::Zombie: Zombie(R, 1.0f - Act * 0.75f); break;
 		case EBKRig::Arms: Arms(Output, R); break;
 		case EBKRig::Seat: Seat(R); break;
+		case EBKRig::Face: Face(R); break;
 		}
 		return true;
 	}
@@ -299,9 +340,24 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 
 		const float Left = F.LeftAlpha * (1.0f - Act);
 		const int32 Hand = R.Find(ArmR[2]);
+		const float Point = Hold * (1.0f - Act);
+		if (Point > 0.05f && Hand != INDEX_NONE)
+		{
+			// the barrel looks exactly where the eyes look, whatever the skeleton
+			const FVector Now = (UBKAnim::Grip() * R.CS[Hand]).GetUnitAxis(EAxis::Y);
+			const float Yaw = FMath::DegreesToRadians(F.Yaw), Pitch = FMath::DegreesToRadians(F.Pitch);
+			const FVector Want(-FMath::Sin(Yaw) * FMath::Cos(Pitch), FMath::Cos(Yaw) * FMath::Cos(Pitch), FMath::Sin(Pitch));
+			FVector Axis;
+			float Angle;
+			FQuat::FindBetweenNormals(Now, Want).ToAxisAndAngle(Axis, Angle);
+			FTransform New = R.CS[Hand];
+			New.SetRotation((FQuat(Axis, FMath::Clamp(Angle, -0.8f, 0.8f) * Point) * New.GetRotation()).GetNormalized());
+			R.Set(Hand, New);
+		}
 		if (Left > 0.01f && Hand != INDEX_NONE)
 		{
-			const FTransform Goal = F.Left * (UBKAnim::Grip() * R.CS[Hand]);
+			const FTransform Held = UBKAnim::Grip() * R.CS[Hand];
+			const FTransform Goal = F.bPistol ? F.Left * Held : R.Support(Held, F.Guard);
 			const FQuat Turned = Goal.GetRotation();
 			R.Limb(ArmL[0], ArmL[1], ArmL[2], Goal.GetLocation(), R.At(ArmL[1]) + FVector(14, 0, -30), Left, &Turned);
 			const float Bend[3] = { 30.0f, 42.0f, 25.0f };
@@ -350,12 +406,49 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 	{
 		using namespace BKRig;
 		const FTransform Right = UBKAnim::Grip().Inverse() * F.Gun;
-		const FTransform Left = F.Left * F.Gun;
+		const FTransform Left = F.bPistol ? F.Left * F.Gun : R.Support(F.Gun, F.Guard);
 		const FQuat QR = Right.GetRotation(), QL = Left.GetRotation();
 		R.Limb(ArmR[0], ArmR[1], ArmR[2], Right.GetLocation(), FVector(-42.0f, 4.0f, 108.0f), 1.0f, &QR);
 		R.Limb(ArmL[0], ArmL[1], ArmL[2], Left.GetLocation(), FVector(38.0f, 14.0f, 108.0f), F.LeftAlpha, &QL);
 		const float Bend[3] = { CVarBendA.GetValueOnAnyThread(), CVarBendB.GetValueOnAnyThread(), CVarBendC.GetValueOnAnyThread() };
 		R.Wrap(Bend, F.LeftAlpha);
+	}
+
+	void Face(BKRig::FRig& R)
+	{
+		using namespace BKRig;
+		if (F.Lead.IsEmpty() || F.Map.IsEmpty())
+		{
+			return;
+		}
+		for (int32 i = 0; i < R.CS.Num(); ++i)
+		{
+			const FCompactPoseBoneIndex Bone(i);
+			const int32 Mesh = R.BC.MakeMeshPoseIndex(Bone).GetInt();
+			const int32 From = F.Map.IsValidIndex(Mesh) ? F.Map[Mesh] : INDEX_NONE;
+			const int32 Up = R.Parent(i);
+			if (F.Lead.IsValidIndex(From))
+			{
+				R.CS[i] = F.Lead[From];
+				R.P[Bone] = Up == INDEX_NONE ? R.CS[i] : R.CS[i].GetRelativeTransform(R.CS[Up]);
+			}
+			else
+			{
+				R.CS[i] = Up == INDEX_NONE ? R.P[Bone] : R.P[Bone] * R.CS[Up];
+			}
+		}
+		static const FName Jaw(TEXT("FACIAL_C_Jaw")), EyeL(TEXT("FACIAL_L_Eye")), EyeR(TEXT("FACIAL_R_Eye"));
+		const int32 Skull = R.Find(Head);
+		if (Skull == INDEX_NONE)
+		{
+			return;
+		}
+		// from ear to ear, wherever the head looks
+		const FVector Ear = (R.CS[Skull].GetRotation() * F.Skull.Inverse()).RotateVector(X);
+		R.Turn(Jaw, Ear, -F.Jaw);
+		const float S = F.Seed;
+		R.Turn(EyeL, Ear, (FMath::Frac(S * 3.3f) - 0.35f) * 26.0f);
+		R.Turn(EyeR, Ear, (FMath::Frac(S * 6.1f) - 0.35f) * 16.0f);
 	}
 
 	void Seat(BKRig::FRig& R)
@@ -523,6 +616,34 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 	Frame.Seed = Seed;
 	Frame.Clock += DT;
 	Frame.bWheel = bWheel;
+	if (Rig == EBKRig::Face)
+	{
+		const USkeletalMeshComponent* Me = GetSkelMeshComponent();
+		const USkeletalMeshComponent* Body = Lead.Get();
+		if (!Me || !Body || !Me->GetSkeletalMeshAsset() || !Body->GetSkeletalMeshAsset())
+		{
+			return;
+		}
+		Frame.Lead = Body->GetComponentSpaceTransforms();
+		if (Frame.Map.IsEmpty())
+		{
+			const FReferenceSkeleton& Mine = Me->GetSkeletalMeshAsset()->GetRefSkeleton();
+			for (int32 i = 0; i < Mine.GetNum(); ++i)
+			{
+				Frame.Map.Add(Body->GetBoneIndex(Mine.GetBoneName(i)));
+			}
+			FTransform Rest = FTransform::Identity;
+			for (int32 i = Mine.FindBoneIndex(TEXT("head")); i != INDEX_NONE; i = Mine.GetParentIndex(i))
+			{
+				Rest = Rest * Mine.GetRefBonePose()[i];
+			}
+			Frame.Skull = Rest.GetRotation();
+		}
+		const UBKAnim* Whole = Cast<UBKAnim>(Body->GetAnimInstance());
+		const float Want = 7.0f + 5.0f * FMath::Frac(Seed * 1.7f) + 3.0f * FMath::Sin(Frame.Clock * (1.6f + Seed * 0.1f)) + (Whole && Whole->bReach ? 9.0f + 5.0f * FMath::Sin(Frame.Clock * 7.0f + Seed) : 0.0f);
+		Frame.Jaw = FMath::FInterpTo(Frame.Jaw, Want, DT, 8.0f);
+		return;
+	}
 
 	const ACharacter* Owner = Cast<ACharacter>(GetOwningActor());
 	const FVector World = Owner ? Owner->GetVelocity() : FVector::ZeroVector;
@@ -535,6 +656,8 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 	{
 		Want(Stance == 2 ? TEXT("Pistol/MF_Pistol_Idle_ADS") : TEXT("Rifle/MF_Rifle_Idle_ADS"), 0.0f);
 		Frame.Gun = ArmsGun;
+		Frame.Guard = Guard;
+		Frame.bPistol = bPalms;
 		Frame.Left = ArmsLeft;
 		Frame.LeftAlpha = 1.0f;
 	}
@@ -621,6 +744,8 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 		Frame.Pitch = FMath::FInterpTo(Frame.Pitch, FMath::Clamp(AimPitch, -65.0f, 65.0f) * (bRun ? 0.25f : 1.0f), DT, 14.0f);
 		Frame.Yaw = FMath::FInterpTo(Frame.Yaw, FMath::Clamp(AimYaw, -60.0f, 60.0f), DT, 12.0f);
 		Frame.Left = LeftHand(Stance == 2, Guard);
+		Frame.Guard = Guard;
+		Frame.bPistol = Stance == 2;
 		Frame.LeftAlpha = FMath::FInterpTo(Frame.LeftAlpha, Stance == 0 || bAir ? 0.0f : 1.0f, DT, 9.0f);
 	}
 	else if (Rig == EBKRig::Zombie)
