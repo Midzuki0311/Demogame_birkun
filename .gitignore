@@ -31,3 +31,5 @@ Build/*
 # NVIDIA DLSS: download it from developer.nvidia.com, the project works without it
 Plugins/DLSS/
 Plugins/StreamlineNGXCommon/
+
+Build/Windows/FileOpenOrder/
