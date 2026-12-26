@@ -7,6 +7,7 @@
 #include "BKGuns.generated.h"
 
 class ABKHero;
+enum class EBKStuff : uint8;
 class UBoxComponent;
 class UMaterialInstanceDynamic;
 class UPointLightComponent;
@@ -58,6 +59,13 @@ struct FBKGun
 
 	/** How far the infected hear a shot, cm */
 	float Loud() const { return FCString::Strcmp(Sound, TEXT("Quiet")) == 0 ? 450.0f : 2600.0f; }
+	/** Muzzle velocity, cm per second */
+	float Speed() const
+	{
+		return IsPistol() ? 37000.0f : Pellets > 1 ? 40000.0f : Zoom < 30.0f ? 85000.0f : FCString::Strcmp(Sound, TEXT("Quiet")) == 0 ? 29500.0f : FCString::Strcmp(Sound, TEXT("Smg")) == 0 ? 39000.0f : FCString::Strcmp(Sound, TEXT("Assault")) == 0 ? 90000.0f : 71500.0f;
+	}
+	/** Goes through a thin wall */
+	float Pass() const { return Zoom < 30.0f ? 2.2f : IsPistol() || Pellets > 1 ? 0.55f : 1.0f; }
 	bool IsPistol() const { return Slot == 1; }
 	FString Path() const { return Model[0] == TEXT('/') ? FString(Model) : FString(TEXT("/Game/Birkun/Weapons/")) + Model; }
 	/** Models of the Epic pack begin at the top of the grip, our own ones in the middle of the palm */
@@ -90,6 +98,16 @@ public:
 
 	void Puff(const FVector& At, const FLinearColor& Color, float Size, float Grow, float Life, const FVector& Velocity = FVector::ZeroVector, float Glow = 0.0f, float Gravity = 0.0f);
 	void Impact(const FVector& At, const FVector& Normal, bool bBlood);
+
+	/** Dust, chips and sparks of a bullet in this stuff */
+	void Struck(const FVector& At, const FVector& Normal, EBKStuff Stuff, float Size);
+	void Sparks(const FVector& At, const FVector& Way, int32 Count);
+
+	/** Small solid pieces that fly, fall and lie for a while */
+	void Chips(const FVector& At, const FVector& Way, int32 Count, const FLinearColor& Color, float Size, bool bGlass, float Speed = 260.0f);
+
+	/** A whole pane, unit size in X and Z, falls out in pieces */
+	void Shatter(const FTransform& Pane, const FVector& Way);
 	void Tracer(const FVector& From, const FVector& To);
 	void Shell(const FVector& At, const FVector& Velocity);
 	void Blast(const FVector& At);
@@ -125,6 +143,26 @@ protected:
 
 	UPROPERTY()
 	UPointLightComponent* Flash;
+
+	struct FPiece
+	{
+		FVector Velocity = FVector::ZeroVector;
+		FRotator Spin = FRotator::ZeroRotator;
+		float Floor = 0.0f;
+		float Left = 0.0f;
+		bool bLies = false;
+	};
+
+	int32 TakePiece(bool bGlass);
+
+	UPROPERTY()
+	TArray<UStaticMeshComponent*> Solids;
+
+	UPROPERTY()
+	TArray<UMaterialInstanceDynamic*> SolidPaints;
+
+	TArray<FPiece> Pieces;
+	int32 NextPiece[2] = { 0, 0 };
 
 	TArray<FBit> Bits;
 	int32 Next[3] = { 0, 0, 0 };

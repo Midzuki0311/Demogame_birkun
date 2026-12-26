@@ -14,6 +14,7 @@
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -126,8 +127,10 @@ ABKHero::ABKHero(const FObjectInitializer& Init)
 
 	SparkLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("SparkLight"));
 	SparkLight->SetupAttachment(GetFirstPersonCameraComponent());
-	SparkLight->SetRelativeLocation(FVector(90.0f, 10.0f, -5.0f));
+	SparkLight->SetRelativeLocation(FVector(135.0f, 8.0f, 22.0f));		// far from the sleeves: up close every fold became a stripe
 	SparkLight->SetIntensity(9000.0f);
+	SparkLight->SetSourceRadius(22.0f);
+	SparkLight->SetSoftSourceRadius(45.0f);
 	SparkLight->SetAttenuationRadius(900.0f);
 	SparkLight->SetLightColor(FLinearColor(1.0f, 0.66f, 0.32f));
 	SparkLight->SetCastShadows(false);
@@ -623,16 +626,26 @@ void ABKHero::Fire(const FBKGun& Gun)
 	}
 	else
 	{
-		TArray<FBKHit> Hits;
 		FVector End = Muzzle;
 		for (int32 i = 0; i < Gun.Pellets; ++i)
 		{
-			FireRay(Eye, Muzzle, FMath::VRandCone(Look, FMath::DegreesToRadians(Wide)), Gun, i < 3, Hits, End);
+			const FVector Way = FMath::VRandCone(Look, FMath::DegreesToRadians(Wide));
+			FBKBullet& New = Bullets.AddDefaulted_GetRef();
+			New.At = Eye;
+			New.Speed = Way * Gun.Speed();
+			New.Power = Gun.Damage;
+			New.Left = Gun.Pierce;
+			New.Gun = static_cast<uint8>(Guns[Held].Id);
+			if (i < 3)
+			{
+				End = Sight(Eye, Way);
+				if (ABKFx* Fx = ABKFx::Get(this))
+				{
+					Fx->Tracer(Muzzle, End);
+				}
+			}
 		}
-		if (Hits.Num())
-		{
-			ServerHits(Hits);
-		}
+		FlyBullets(FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.008f, 0.033f));
 		ServerShot(static_cast<uint8>(Guns[Held].Id), End);
 	}
 	ShotAt = GetWorld()->GetTimeSeconds();
@@ -715,7 +728,10 @@ void ABKHero::MulticastShot_Implementation(uint8 GunId, FVector_NetQuantize To)
 		if (Gun.Damage > 0.0f)
 		{
 			Fx->Tracer(Muzzle, To);
-			Fx->Impact(To, (Muzzle - FVector(To)).GetSafeNormal(), false);
+			if (ABKBreak* City = ABKBreak::Get(this))
+			{
+				City->Seen(Muzzle, To, this);
+			}
 		}
 	}
 	BKAsset::Play(this, *(FString(TEXT("Shot")) + Gun.Sound), Muzzle, 0.5f, FMath::FRandRange(0.95f, 1.05f), 9000.0f);
@@ -731,100 +747,246 @@ void ABKHero::ServerBomb_Implementation(FVector_NetQuantize At, FVector_NetQuant
 	}
 }
 
-void ABKHero::FireRay(const FVector& Eye, const FVector& Muzzle, const FVector& Way, const FBKGun& Gun, bool bTracer, TArray<FBKHit>& Hits, FVector& End)
+FVector ABKHero::Sight(const FVector& Eye, const FVector& Way) const
 {
 	FHitResult Wall;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKShot), true, this);
-	End = Eye + Way * 30000.0f;
-	const bool bWall = GetWorld()->LineTraceSingleByChannel(Wall, Eye, End, ECC_Visibility, Params);
-	if (bWall)
-	{
-		End = Wall.ImpactPoint;
-	}
-	const float Reach = FVector::Dist(Eye, End);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSight), true, this);
+	const FVector End = Eye + Way * 30000.0f;
+	return GetWorld()->LineTraceSingleByChannel(Wall, Eye, End, ECC_Visibility, Params) ? FVector(Wall.ImpactPoint) : End;
+}
 
-	// bodies are checked by their bones, so a shot between an arm and the belt misses
-	struct FBody { ABKInfected* Who; float At; bool bHead; FVector Point; };
-	TArray<FBody, TInlineAllocator<8>> Bodies;
-	if (ABKDirector* Director = ABKDirector::Get(this))
+void ABKHero::FlyBullets(float DeltaSeconds)
+{
+	if (Bullets.IsEmpty())
 	{
-		for (ABKInfected* It : Director->GetInfected())
+		return;
+	}
+	TArray<FBKHit> Hits;
+	TArray<FBKStrike> Strikes;
+	for (int32 i = Bullets.Num() - 1; i >= 0; --i)
+	{
+		if (!FlyBullet(Bullets[i], DeltaSeconds, Hits, Strikes))
 		{
-			if (!IsValid(It) || It->IsDead())
+			Bullets.RemoveAtSwap(i);
+		}
+	}
+	if (Hits.Num())
+	{
+		ServerHits(Hits);
+	}
+	if (Strikes.Num())
+	{
+		ServerStrikes(Strikes);
+	}
+}
+
+void ABKHero::ServerStrikes_Implementation(const TArray<FBKStrike>& Strikes)
+{
+	if (ABKBreak* City = ABKBreak::Get(this))
+	{
+		for (int32 i = 0; i < FMath::Min(Strikes.Num(), 40); ++i)
+		{
+			if (IsValid(Strikes[i].Comp))
 			{
-				continue;
-			}
-			const FVector Middle = It->GetActorLocation();
-			const float Along = static_cast<float>(FVector::DotProduct(Middle - Eye, Way));
-			const float Scale = It->GetActorScale3D().X;
-			if (Along < -60.0f || Along > Reach + 60.0f || FMath::PointDistToLine(Middle, Way, Eye) > 130.0f * Scale)
-			{
-				continue;
-			}
-			const USkeletalMeshComponent* Skin = It->GetMesh();
-			const FVector Head = Skin->GetBoneLocation(FName("head"));
-			const FVector Neck = Skin->GetBoneLocation(FName("neck_01"));
-			const FVector Hips = Skin->GetBoneLocation(FName("pelvis"));
-			auto Cuts = [&](const FVector& A, const FVector& B, float Radius, FVector& Point) -> bool
-			{
-				FVector P, Q;
-				FMath::SegmentDistToSegmentSafe(Eye, End, A, B, P, Q);
-				Point = P;
-				return FVector::DistSquared(P, Q) < FMath::Square(Radius * Scale);
-			};
-			const FVector Crown = Head + (Head - Neck).GetSafeNormal() * 9.0f * Scale;
-			FVector Point;
-			if (Cuts(Head, Crown, 12.5f, Point))
-			{
-				Bodies.Add({ It, static_cast<float>(FVector::Dist(Eye, Point)), true, Point });
-			}
-			else if (Cuts(Neck, Hips, 21.0f, Point) || Cuts(Hips, Skin->GetBoneLocation(FName("foot_l")), 12.0f, Point) || Cuts(Hips, Skin->GetBoneLocation(FName("foot_r")), 12.0f, Point) || Cuts(Skin->GetBoneLocation(FName("upperarm_l")), Skin->GetBoneLocation(FName("hand_l")), 8.0f, Point) || Cuts(Skin->GetBoneLocation(FName("upperarm_r")), Skin->GetBoneLocation(FName("hand_r")), 8.0f, Point))
-			{
-				Bodies.Add({ It, static_cast<float>(FVector::Dist(Eye, Point)), false, Point });
+				City->Take(Strikes[i]);
 			}
 		}
 	}
-	Bodies.Sort([](const FBody& A, const FBody& B) { return A.At < B.At; });
+}
 
+/** One step of a bullet through everything on its way. False when it stops */
+bool ABKHero::FlyBullet(FBKBullet& Bullet, float DeltaSeconds, TArray<FBKHit>& Hits, TArray<FBKStrike>& Strikes)
+{
+	const FBKGun& Gun = FBKGun::Get(Bullet.Gun);
 	ABKFx* Fx = ABKFx::Get(this);
-	float Power = Gun.Damage;
-	int32 Left = Gun.Pierce;
-	for (const FBody& Body : Bodies)
+	ABKBreak* City = ABKBreak::Get(this);
+	const ABKDirector* Director = ABKDirector::Get(this);
+	Bullet.Age += DeltaSeconds;
+	// air slows it down, the ground pulls it
+	const FVector Pull(0, 0, -980.0f * DeltaSeconds);
+	FVector Rest = (Bullet.Speed + Pull * 0.5f) * DeltaSeconds;
+	Bullet.Speed = (Bullet.Speed + Pull) * FMath::Exp(-DeltaSeconds * (Gun.Pellets > 1 ? 1.6f : 0.55f));
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKShot), true, this);
+	Params.bReturnFaceIndex = true;
+	for (int32 Step = 0; Step < 12; ++Step)
 	{
-		if (Left-- <= 0)
+		const float Length = static_cast<float>(Rest.Size());
+		if (Length < 0.5f)
 		{
 			break;
 		}
-		const float Far = FMath::GetMappedRangeValueClamped(FVector2f(1500.0f, 7000.0f), FVector2f(1.0f, Gun.Pellets > 1 ? 0.15f : 0.55f), Body.At);
-		FBKHit& New = Hits.AddDefaulted_GetRef();
-		New.Who = Body.Who;
-		New.Damage = Power * Far * (Body.bHead ? 3.4f : 1.0f);
-		New.Way = Way;
-		New.bHead = Body.bHead;
-		HitMark = 0.22f;
-		bHitHead = Body.bHead;
-		bHitKill = false;
-		if (Fx)
+		const FVector Way = Rest / Length;
+		const FVector To = Bullet.At + Rest;
+
+		FHitResult Wall;
+		const bool bWall = GetWorld()->LineTraceSingleByChannel(Wall, Bullet.At, To, ECC_Visibility, Params);
+		const float WallAt = bWall ? static_cast<float>(FVector::Dist(Bullet.At, Wall.ImpactPoint)) : Length + 1.0f;
+
+		FBKFind Thing;
+		// walls of closed houses are simple boxes that nobody sees, real windows lie a bit deeper
+		const float Slack = bWall && ABKBreak::Ghost(Wall) ? 150.0f : 3.0f;
+		const bool bThing = City && City->Find(Bullet.At, bWall ? FVector(Wall.ImpactPoint) + Way * Slack : To, Thing);
+		const float ThingAt = bThing ? static_cast<float>(FVector::Dist(Bullet.At, Thing.Point)) : Length + 1.0f;
+
+		// bodies are checked by their bones, so a shot between an arm and the belt misses
+		ABKInfected* Body = nullptr;
+		float BodyAt = FMath::Min(WallAt, ThingAt);
+		bool bHead = false;
+		FVector BodyPoint = FVector::ZeroVector;
+		if (Director)
 		{
-			Fx->Impact(Body.Point, -Way, true);
+			const FVector Stop = Bullet.At + Way * FMath::Min(BodyAt, Length);
+			for (ABKInfected* It : Director->GetInfected())
+			{
+				if (!IsValid(It) || It->IsDead() || Bullet.Past.Contains(It))
+				{
+					continue;
+				}
+				const FVector Middle = It->GetActorLocation();
+				const float Scale = It->GetActorScale3D().X;
+				if (FMath::PointDistToSegment(Middle, Bullet.At, Stop) > 135.0f * Scale)
+				{
+					continue;
+				}
+				const USkeletalMeshComponent* Skin = It->GetMesh();
+				const FVector Head = Skin->GetBoneLocation(FName("head"));
+				const FVector Neck = Skin->GetBoneLocation(FName("neck_01"));
+				const FVector Hips = Skin->GetBoneLocation(FName("pelvis"));
+				FVector Point;
+				auto Cuts = [&](const FVector& A, const FVector& B, float Radius) -> bool
+				{
+					FVector P, Q;
+					FMath::SegmentDistToSegmentSafe(Bullet.At, Stop, A, B, P, Q);
+					Point = P;
+					return FVector::DistSquared(P, Q) < FMath::Square(Radius * Scale);
+				};
+				const FVector Crown = Head + (Head - Neck).GetSafeNormal() * 9.0f * Scale;
+				const bool bSkull = Cuts(Head, Crown, 12.5f);
+				if (bSkull || Cuts(Neck, Hips, 21.0f) || Cuts(Hips, Skin->GetBoneLocation(FName("foot_l")), 12.0f) || Cuts(Hips, Skin->GetBoneLocation(FName("foot_r")), 12.0f) || Cuts(Skin->GetBoneLocation(FName("upperarm_l")), Skin->GetBoneLocation(FName("hand_l")), 8.0f) || Cuts(Skin->GetBoneLocation(FName("upperarm_r")), Skin->GetBoneLocation(FName("hand_r")), 8.0f))
+				{
+					const float Far = static_cast<float>(FVector::Dist(Bullet.At, Point));
+					if (Far < BodyAt)
+					{
+						Body = It;
+						BodyAt = Far;
+						bHead = bSkull;
+						BodyPoint = Point;
+					}
+				}
+			}
 		}
-		Power *= 0.62f;
-		if (Left <= 0)
+
+		if (Body)
 		{
-			End = Body.Point;
+			const float Far = FMath::GetMappedRangeValueClamped(FVector2f(1500.0f, 7000.0f), FVector2f(1.0f, Gun.Pellets > 1 ? 0.15f : 0.55f), Bullet.Gone + BodyAt);
+			FBKHit& New = Hits.AddDefaulted_GetRef();
+			New.Who = Body;
+			New.Damage = Bullet.Power * Far * (bHead ? 3.4f : 1.0f);
+			New.Way = Way;
+			New.bHead = bHead;
+			HitMark = 0.22f;
+			bHitHead = bHead;
+			bHitKill = false;
+			Bullet.Past.Add(Body);
+			if (Fx)
+			{
+				Fx->Impact(BodyPoint, -Way, true);
+			}
+			Bullet.Power *= 0.62f;
+			if (--Bullet.Left <= 0)
+			{
+				return false;
+			}
+			Rest = To - BodyPoint;
+			Bullet.Gone += BodyAt;
+			Bullet.At = BodyPoint;
+			continue;
 		}
+
+		if (bThing && ThingAt <= WallAt + Slack)
+		{
+			FBKStrike& New = Strikes.Add_GetRef(Thing.Strike);
+			New.Force = static_cast<uint8>(FMath::Clamp(Bullet.Power, 8.0f, 240.0f));
+			if (Fx)
+			{
+				Fx->Struck(Thing.Point, Thing.Normal, Thing.Stuff, 1.0f);
+			}
+			if (Thing.bClosed)
+			{
+				return false;		// lost in a dark room
+			}
+			// the frame and the wall round an open window are thinner than this
+			const float Skip = Thing.bPane ? (Slack > 10.0f ? 42.0f : 3.0f) : 4.0f;
+			Bullet.Power *= Thing.bPane ? 0.92f : 0.7f;
+			Bullet.Gone += ThingAt + Skip;
+			Bullet.At = Thing.Point + Way * Skip;
+			Rest = Way * FMath::Max(0.0f, Length - ThingAt - Skip);
+			continue;
+		}
+
+		if (bWall)
+		{
+			const FVector At = Wall.ImpactPoint;
+			const EBKStuff Stuff = ABKBreak::Stuff(Wall);
+			const float Steep = FMath::Abs(static_cast<float>(FVector::DotProduct(Way, Wall.ImpactNormal)));
+			const float Size = Gun.Pellets > 1 ? 0.6f : Gun.Zoom < 30.0f ? 1.35f : Gun.IsPistol() ? 0.85f : 1.0f;
+			if (City)
+			{
+				City->Mark(Wall, Stuff, Way, Size);
+			}
+			Bullet.Gone += WallAt;
+			const float Left = FMath::Max(0.0f, Length - WallAt);
+			// a flat hit jumps off
+			if ((Stuff == EBKStuff::Stone || Stuff == EBKStuff::Metal) && Bullet.Turns > 0 && Steep < (Stuff == EBKStuff::Metal ? 0.42f : 0.28f) && FMath::FRand() < 0.7f)
+			{
+				--Bullet.Turns;
+				const FVector Off = (FMath::GetReflectionVector(Way, Wall.ImpactNormal) + FMath::VRand() * 0.10f + FVector(Wall.ImpactNormal) * 0.05f).GetSafeNormal();
+				Bullet.Speed = Off * Bullet.Speed.Size() * 0.55f;
+				Bullet.Power *= 0.5f;
+				Bullet.At = At + FVector(Wall.ImpactNormal) * 1.5f;
+				Rest = Off * Left * 0.55f;
+				Bullet.Past.Reset();
+				if (Fx)
+				{
+					Fx->Tracer(Bullet.At, Bullet.At + Off * 1600.0f);
+				}
+				BKAsset::Play(this, *FString::Printf(TEXT("Ricochet%c"), TEXT('A') + FMath::RandHelper(4)), At, 0.75f, FMath::FRandRange(0.88f, 1.15f), 5000.0f);
+				continue;
+			}
+			// a thin wall lets it through
+			const float Thick = (Stuff == EBKStuff::Wood ? 11.0f : Stuff == EBKStuff::Soft ? 26.0f : Stuff == EBKStuff::Glass ? 30.0f : Stuff == EBKStuff::Metal ? 3.5f : Stuff == EBKStuff::Stone ? 5.0f : 0.0f) * Gun.Pass();
+			if (Bullet.Walls > 0 && Thick > 0.0f)
+			{
+				FHitResult Back;
+				bool bOut = GetWorld()->LineTraceSingleByChannel(Back, At + Way * Thick, At + Way * 0.4f, ECC_Visibility, Params) && !Back.bStartPenetrating;
+				FVector Out = bOut ? FVector(Back.ImpactPoint) : At + Way * Thick;
+				if (!bOut && Stuff == EBKStuff::Glass)
+				{
+					bOut = true;		// one sheet
+					Out = At + Way * 1.0f;
+				}
+				if (bOut)
+				{
+					--Bullet.Walls;
+					if (City && Back.GetComponent())
+					{
+						City->Mark(Back, Stuff, Way, Size * 1.25f);
+					}
+					Bullet.Power *= Stuff == EBKStuff::Glass ? 0.9f : 0.62f;
+					Bullet.Speed *= 0.8f;
+					Bullet.At = Out + Way * 1.0f;
+					Rest = Way * Left * 0.8f;
+					continue;
+				}
+			}
+			return false;
+		}
+		Bullet.At = To;
+		Bullet.Gone += Length;
+		break;
 	}
-	if (Fx)
-	{
-		if (Left > 0 && bWall)
-		{
-			Fx->Impact(Wall.ImpactPoint, Wall.ImpactNormal, false);
-		}
-		if (bTracer)
-		{
-			Fx->Tracer(Muzzle, End);
-		}
-	}
+	return Bullet.Age < 2.0f && Bullet.Gone < 45000.0f && Bullet.At.Z > -6000.0;
 }
 
 void ABKHero::Shake(float Force)
@@ -1037,6 +1199,35 @@ void ABKHero::ServerMetro_Implementation(ABKMetro* To)
 		}
 	}
 	Director->ClearFar(5000.0f);
+}
+
+void ABKHero::WalkTo(const FVector& To, float Yaw)
+{
+	const ABKDirector* Director = ABKDirector::Get(this);
+	if (!Director || !IsUp())
+	{
+		return;
+	}
+	const FVector From = GetActorLocation();
+	Place(To, Yaw);
+	ClientDoor();
+	int32 i = 0;
+	const FRotator Face(0.0f, Yaw, 0.0f);
+	for (ABKFriend* It : Director->GetFriends())
+	{
+		if (IsValid(It) && !It->IsRiding() && FVector::Dist(It->GetActorLocation(), From) < 3500.0f)
+		{
+			It->SetActorLocation(To + Face.RotateVector(FVector(-20.0f + 60.0f * (i / 2), i % 2 ? 90.0f : -90.0f, 0.0f)), false, nullptr, ETeleportType::TeleportPhysics);
+			It->SetActorRotation(Face);
+			++i;
+		}
+	}
+}
+
+void ABKHero::ClientDoor_Implementation()
+{
+	Dark = 0.9f;
+	BKAsset::Play2D(this, TEXT("Door"), 0.7f);
 }
 
 void ABKHero::ClientArrive_Implementation(const FString& Station)
@@ -1560,6 +1751,7 @@ void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 void ABKHero::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	FlyBullets(DeltaSeconds);
 
 	const double Now = RealTime();
 	const float DT = FMath::Min(DeltaSeconds, 0.1f);

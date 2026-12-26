@@ -376,6 +376,22 @@ void ABKInfected::Tick(float DeltaSeconds)
 		return;
 	}
 
+	// shop windows do not stop the angry ones
+	if (bHunting && Now > NextGlass)
+	{
+		NextGlass = Now + FMath::FRandRange(0.4f, 0.8f);
+		if (ABKBreak* City = ABKBreak::Get(this))
+		{
+			FBKFind Pane;
+			const FVector Chest = GetActorLocation() + FVector(0, 0, 25);
+			if (City->Find(Chest, Chest + GetActorForwardVector() * 95.0f, Pane) && Pane.bPane && !Pane.bClosed)
+			{
+				Pane.Strike.Force = 120;
+				City->Take(Pane.Strike);
+			}
+		}
+	}
+
 	if (StrikeAt > 0.0)
 	{
 		if (Now >= StrikeAt)
@@ -1074,6 +1090,31 @@ void ABKFriend::MulticastShot_Implementation(FVector_NetQuantize At, bool bHit, 
 	if (ABKFx* Fx = ABKFx::Get(this))
 	{
 		Fx->Tracer(Muzzle, At);
+		if (!bHit)
+		{
+			// a miss goes on until a wall
+			FHitResult Wall;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(BKMiss), true, this);
+			Params.bReturnFaceIndex = true;
+			const FVector Far = Muzzle + (FVector(At) - Muzzle).GetSafeNormal() * 9000.0f;
+			const bool bWall = GetWorld()->LineTraceSingleByChannel(Wall, Muzzle, Far, ECC_Visibility, Params);
+			if (ABKBreak* City = ABKBreak::Get(this))
+			{
+				FBKFind Thing;
+				if (City->Find(Muzzle, bWall ? FVector(Wall.ImpactPoint) + (Far - Muzzle).GetSafeNormal() * (ABKBreak::Ghost(Wall) ? 150.0f : 3.0f) : Far, Thing))
+				{
+					if (HasAuthority())
+					{
+						Thing.Strike.Force = static_cast<uint8>(FMath::Clamp(Spec.Damage, 8.0f, 240.0f));
+						City->Take(Thing.Strike);
+					}
+				}
+				else if (bWall && !Cast<APawn>(Wall.GetActor()))
+				{
+					City->Mark(Wall, ABKBreak::Stuff(Wall), (FVector(At) - Muzzle).GetSafeNormal());
+				}
+			}
+		}
 		Fx->Puff(Muzzle + GetActorForwardVector() * 6.0f, FLinearColor(1.0f, 0.62f, 0.25f, 1.0f), 12.0f, 60.0f, 0.05f, FVector::ZeroVector, 18.0f);
 		if (bHit)
 		{

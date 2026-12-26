@@ -49,6 +49,7 @@ ABKCar::ABKCar()
 	RootComponent = Box;
 	Box->SetCollisionProfileName(FName("BlockAllDynamic"));
 	Box->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	Box->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
 	Box->SetBoxExtent(FVector(220.0f, 85.0f, 50.0f));
 
 	Sprung = CreateDefaultSubobject<USceneComponent>(TEXT("Sprung"));
@@ -56,11 +57,15 @@ ABKCar::ABKCar()
 
 	Shape = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Shape"));
 	Shape->SetupAttachment(Sprung);
-	Shape->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Shape->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Shape->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Shape->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 
 	Glass = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Glass"));
 	Glass->SetupAttachment(Sprung);
-	Glass->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Glass->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Glass->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Glass->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	Glass->SetCastShadow(false);
 
 	for (int32 i = 0; i < 4; ++i)
@@ -774,6 +779,27 @@ void ABKCar::GetView(FMinimalViewInfo& Out, const FRotator& Look, float DT, int3
 
 // ---------------------------------------------------------------- Metro
 
+ABKDoorway::ABKDoorway()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	Shape = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Shape"));
+	RootComponent = Shape;
+	Shape->SetCollisionProfileName(FName("BlockAll"));
+}
+
+FString ABKDoorway::GetPrompt(const ABKHero* Hero) const
+{
+	return bDown ? FString::Printf(TEXT("[E] Спуститься в метро: %s"), *BKStory::Place(Station)) : FString(TEXT("[E] Подняться на улицу"));
+}
+
+void ABKDoorway::Use(ABKHero* Hero)
+{
+	if (Hero)
+	{
+		Hero->WalkTo(To, ToYaw);
+	}
+}
+
 ABKMetro::ABKMetro()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -789,7 +815,7 @@ FVector ABKMetro::GetUsePoint() const
 
 FString ABKMetro::GetPrompt(const ABKHero* Hero) const
 {
-	return FString::Printf(TEXT("[E] Спуститься в метро: %s"), *BKStory::Place(Station));
+	return FString::Printf(TEXT("[E] Поехать на метро. Станция «%s»"), *BKStory::Place(Station));
 }
 
 bool ABKMetro::UseHere(ABKHero* Hero)

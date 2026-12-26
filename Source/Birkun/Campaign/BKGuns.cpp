@@ -5,6 +5,7 @@
 #include "TimerManager.h"
 
 #include "BKAnim.h"
+#include "BKBreak.h"
 #include "BKCampaign.h"
 #include "Net/UnrealNetwork.h"
 #include "Camera/PlayerCameraManager.h"
@@ -115,7 +116,8 @@ namespace BKAsset
 
 // ---------------------------------------------------------------- Effects
 
-static constexpr int32 BKSprites = 72, BKTracers = 14, BKShells = 24;
+static constexpr int32 BKGlassBits = 110, BKStoneBits = 70;
+static constexpr int32 BKSprites = 110, BKTracers = 14, BKShells = 24;
 static TWeakObjectPtr<ABKFx> GBKFx;
 
 ABKFx::ABKFx()
@@ -272,6 +274,151 @@ void ABKFx::Splash(UWorld* World, const FVector& From, const FVector& Way, const
 	}
 }
 
+int32 ABKFx::TakePiece(bool bGlass)
+{
+	if (Solids.IsEmpty())
+	{
+		auto Load = [](const TCHAR* Name) { return BKAsset::Mesh(FString::Printf(TEXT("/Game/Birkun/Break/%s.%s"), Name, Name)); };
+		UStaticMesh* Shards[4] = { Load(TEXT("SM_Shard_0")), Load(TEXT("SM_Shard_1")), Load(TEXT("SM_Shard_2")), Load(TEXT("SM_Shard_3")) };
+		UStaticMesh* Stones[3] = { Load(TEXT("SM_Chip_0")), Load(TEXT("SM_Chip_1")), Load(TEXT("SM_Chip_2")) };
+		UMaterialInterface* Chip = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Birkun/Break/M_Chip.M_Chip"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		Pieces.SetNum(BKGlassBits + BKStoneBits);
+		for (int32 i = 0; i < Pieces.Num(); ++i)
+		{
+			UStaticMeshComponent* Part = NewObject<UStaticMeshComponent>(this);
+			Part->SetupAttachment(RootComponent);
+			Part->SetUsingAbsoluteLocation(true);
+			Part->SetUsingAbsoluteRotation(true);
+			Part->SetUsingAbsoluteScale(true);
+			Part->SetStaticMesh(i < BKGlassBits ? Shards[i % 4] : Stones[i % 3]);
+			Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Part->SetCastShadow(false);
+			Part->SetVisibility(false);
+			Part->RegisterComponent();
+			UMaterialInstanceDynamic* Paint = nullptr;
+			if (i >= BKGlassBits && Chip)
+			{
+				Paint = UMaterialInstanceDynamic::Create(Chip, this);
+				Part->SetMaterial(0, Paint);
+			}
+			Solids.Add(Part);
+			SolidPaints.Add(Paint);
+		}
+	}
+	const int32 Count = bGlass ? BKGlassBits : BKStoneBits;
+	int32& Turn = NextPiece[bGlass ? 0 : 1];
+	const int32 Index = (bGlass ? 0 : BKGlassBits) + Turn;
+	Turn = (Turn + 1) % Count;
+	return Index;
+}
+
+static float BKFloor(const UWorld* World, const FVector& At)
+{
+	FHitResult Hit;
+	return World->LineTraceSingleByObjectType(Hit, At, At - FVector(0, 0, 3000), FCollisionObjectQueryParams(ECC_WorldStatic)) ? static_cast<float>(Hit.ImpactPoint.Z) : static_cast<float>(At.Z) - 3000.0f;
+}
+
+void ABKFx::Chips(const FVector& At, const FVector& Way, int32 Count, const FLinearColor& Color, float Size, bool bGlass, float Speed)
+{
+	const float Floor = BKFloor(GetWorld(), At + Way * 25.0f);
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const int32 Index = TakePiece(bGlass);
+		FPiece& Piece = Pieces[Index];
+		Piece.Velocity = (Way * 0.8f + FMath::VRand() * 0.75f + FVector(0, 0, 0.35f)) * Speed * FMath::FRandRange(0.35f, 1.25f);
+		Piece.Spin = FRotator(FMath::FRandRange(-900.0f, 900.0f), FMath::FRandRange(-900.0f, 900.0f), FMath::FRandRange(-900.0f, 900.0f));
+		Piece.Floor = Floor;
+		Piece.Left = FMath::FRandRange(3.0f, 6.0f);
+		Piece.bLies = false;
+		Solids[Index]->SetWorldLocationAndRotation(At + Way * 1.5f, FMath::VRand().Rotation());
+		Solids[Index]->SetWorldScale3D(FVector(Size * FMath::FRandRange(0.4f, 1.3f) * 0.01f));
+		Solids[Index]->SetVisibility(true);
+		if (SolidPaints[Index])
+		{
+			SolidPaints[Index]->SetVectorParameterValue(TEXT("Color"), Color * FMath::FRandRange(0.7f, 1.2f));
+		}
+	}
+}
+
+void ABKFx::Sparks(const FVector& At, const FVector& Way, int32 Count)
+{
+	for (int32 i = 0; i < Count; ++i)
+	{
+		Puff(At, FLinearColor(1.0f, 0.58f, 0.2f, 1.0f), FMath::FRandRange(0.5f, 1.3f), 0.0f, FMath::FRandRange(0.12f, 0.42f), (Way * 0.9f + FMath::VRand() * 0.8f) * FMath::FRandRange(160.0f, 620.0f), 34.0f, 900.0f);
+	}
+	Puff(At + Way * 2.0f, FLinearColor(1.0f, 0.7f, 0.35f, 1.0f), 5.0f, 24.0f, 0.05f, FVector::ZeroVector, 22.0f);
+}
+
+void ABKFx::Struck(const FVector& At, const FVector& N, EBKStuff Stuff, float Size)
+{
+	auto Dust = [&](const FLinearColor& Color, int32 Count, float Wide, float Life, float Speed)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			Puff(At + N * 4.0f, Color, Wide * FMath::FRandRange(0.6f, 1.1f) * Size, Wide * 5.5f * Size, Life * FMath::FRandRange(0.7f, 1.3f), N * Speed * FMath::FRandRange(0.4f, 1.2f) + FMath::VRand() * Speed * 0.35f + FVector(0, 0, 14));
+		}
+	};
+	switch (Stuff)
+	{
+	case EBKStuff::Metal:
+		Sparks(At, N, FMath::RoundToInt32(9 * Size));
+		Dust(FLinearColor(0.2f, 0.2f, 0.2f, 0.22f), 1, 6.0f, 0.5f, 40.0f);
+		break;
+	case EBKStuff::Wood:
+		Dust(FLinearColor(0.34f, 0.26f, 0.17f, 0.42f), 2, 7.0f, 0.7f, 80.0f);
+		Chips(At, N, 6, FLinearColor(0.42f, 0.27f, 0.14f), 2.6f * Size, false, 230.0f);
+		break;
+	case EBKStuff::Soil:
+		Dust(FLinearColor(0.12f, 0.095f, 0.07f, 0.75f), 4, 8.0f, 0.75f, 190.0f);
+		Chips(At, N, 6, FLinearColor(0.09f, 0.07f, 0.045f), 2.2f * Size, false, 330.0f);
+		break;
+	case EBKStuff::Soft:
+		Dust(FLinearColor(0.4f, 0.38f, 0.35f, 0.4f), 2, 6.0f, 0.9f, 50.0f);
+		break;
+	case EBKStuff::Glass:
+		Chips(At, N, 7, FLinearColor::White, 2.2f * Size, true, 220.0f);
+		break;
+	case EBKStuff::Water:
+		for (int32 i = 0; i < 5; ++i)
+		{
+			Puff(At, FLinearColor(0.55f, 0.6f, 0.62f, 0.55f), FMath::FRandRange(4.0f, 9.0f), 34.0f, 0.5f, FVector(FMath::FRandRange(-40.0f, 40.0f), FMath::FRandRange(-40.0f, 40.0f), FMath::FRandRange(160.0f, 420.0f)), 0.0f, 900.0f);
+		}
+		break;
+	default:
+		Dust(FLinearColor(0.40f, 0.375f, 0.34f, 0.55f), 3, 9.0f, 1.0f, 95.0f);
+		Chips(At, N, 6, FLinearColor(0.36f, 0.34f, 0.31f), 2.0f * Size, false, 290.0f);
+		Puff(At + N * 2.0f, FLinearColor(1.0f, 0.55f, 0.18f, 1.0f), 3.0f, 10.0f, 0.05f, N * 40.0f, 9.0f);
+		break;
+	}
+}
+
+void ABKFx::Shatter(const FTransform& Pane, const FVector& Way)
+{
+	const FVector Middle = Pane.TransformPosition(FVector(0, 0, 50));
+	const FVector Size = Pane.GetScale3D().GetAbs();
+	const float Front = BKFloor(GetWorld(), Middle + Way * 45.0f);
+	const int32 Count = FMath::Clamp(FMath::RoundToInt32(Size.X * Size.Z * 16.0), 14, 46);
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const int32 Index = TakePiece(true);
+		FPiece& Piece = Pieces[Index];
+		const FVector At = Pane.TransformPosition(FVector(FMath::FRandRange(-47.0f, 47.0f), 0.0f, FMath::FRandRange(3.0f, 97.0f)));
+		const float Near = FMath::Exp(-static_cast<float>(FVector::Dist(At, Middle)) / 90.0f);
+		Piece.Velocity = Way * FMath::FRandRange(20.0f, 120.0f + 420.0f * Near) + FMath::VRand() * 55.0f;
+		Piece.Spin = FRotator(FMath::FRandRange(-420.0f, 420.0f), FMath::FRandRange(-420.0f, 420.0f), FMath::FRandRange(-420.0f, 420.0f));
+		Piece.Floor = Front;
+		Piece.Left = FMath::FRandRange(4.0f, 9.0f);
+		Piece.bLies = false;
+		Solids[Index]->SetWorldLocationAndRotation(At, (Pane.GetRotation() * FQuat(FVector(1, 0, 0), HALF_PI)).Rotator());
+		Solids[Index]->SetWorldScale3D(FVector(FMath::FRandRange(0.05f, 0.22f)));
+		Solids[Index]->SetVisibility(true);
+	}
+	for (int32 i = 0; i < 5; ++i)
+	{
+		Puff(Pane.TransformPosition(FVector(FMath::FRandRange(-40.0f, 40.0f), 0.0f, FMath::FRandRange(10.0f, 90.0f))), FLinearColor(0.7f, 0.74f, 0.74f, 0.16f), 16.0f, 90.0f, 0.6f, Way * 70.0f);
+	}
+}
+
 void ABKFx::Tracer(const FVector& From, const FVector& To)
 {
 	const FVector Way = To - From;
@@ -335,6 +482,43 @@ void ABKFx::Tick(float DeltaSeconds)
 	}
 	const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
 	const FVector Eye = Camera ? Camera->GetCameraLocation() : FVector::ZeroVector;
+	for (int32 i = 0; i < Pieces.Num(); ++i)
+	{
+		FPiece& Piece = Pieces[i];
+		if (Piece.Left <= 0.0f)
+		{
+			continue;
+		}
+		Piece.Left -= DeltaSeconds;
+		UStaticMeshComponent* Part = Solids[i];
+		if (Piece.Left <= 0.0f)
+		{
+			Part->SetVisibility(false);
+			continue;
+		}
+		if (Piece.bLies)
+		{
+			continue;
+		}
+		Piece.Velocity.Z -= 980.0f * DeltaSeconds;
+		FVector At = Part->GetComponentLocation() + Piece.Velocity * DeltaSeconds;
+		FRotator Turn = Part->GetComponentRotation() + Piece.Spin * DeltaSeconds;
+		if (At.Z < Piece.Floor + 0.6f)
+		{
+			At.Z = Piece.Floor + 0.6f;
+			if (Piece.Velocity.Z < -170.0f)
+			{
+				Piece.Velocity = FVector(Piece.Velocity.X * 0.5, Piece.Velocity.Y * 0.5, Piece.Velocity.Z * -0.26);
+				Piece.Spin *= 0.6f;
+			}
+			else
+			{
+				Piece.bLies = true;
+				Turn = FRotator(FMath::FRandRange(-6.0f, 6.0f), Turn.Yaw, FMath::FRandRange(-6.0f, 6.0f));
+			}
+		}
+		Part->SetWorldLocationAndRotation(At, Turn);
+	}
 	for (int32 i = 0; i < Bits.Num(); ++i)
 	{
 		FBit& Bit = Bits[i];
@@ -618,6 +802,10 @@ void ABKGrenade::Explode(UWorld* World, const FVector& At, AActor* Causer, float
 	if (ABKDirector* Director = ABKDirector::Get(World))
 	{
 		Director->MulticastBlast(At);
+		if (ABKBreak* City = ABKBreak::Get(World))
+		{
+			City->Burst(At, 1150.0f);
+		}
 		const TArray<ABKInfected*> Copy = Director->GetInfected();
 		for (ABKInfected* It : Copy)
 		{

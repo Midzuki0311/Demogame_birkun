@@ -183,6 +183,40 @@ protected:
 	float Yaw = 0.0f;
 };
 
+/** A door between the street and the hall under it */
+UCLASS()
+class BIRKUN_API ABKDoorway : public ABKUse
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKDoorway();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Door")
+	FString Station;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Door", meta=(ScriptName="down"))
+	bool bDown = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Door")
+	FVector UseAt = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Door")
+	FVector To = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Door")
+	float ToYaw = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, Category="Door")
+	UStaticMeshComponent* Shape;
+
+	virtual FString GetPrompt(const ABKHero* Hero) const override;
+	virtual void Use(ABKHero* Hero) override;
+	virtual float GetUseRange() const override { return bDown ? 420.0f : 260.0f; }
+	virtual FVector GetUsePoint() const override { return GetActorTransform().TransformPosition(UseAt); }
+};
+
 /** The way down to the metro. The team rides to any other station */
 UCLASS()
 class BIRKUN_API ABKMetro : public ABKUse

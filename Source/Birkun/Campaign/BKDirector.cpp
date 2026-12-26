@@ -1,5 +1,6 @@
 ﻿// Bir kun: runs the campaign. The host thinks for everybody, the others only see the result
 
+#include "BKBreak.h"
 #include "BKCampaign.h"
 
 #include "BKNet.h"
@@ -94,6 +95,10 @@ void ABKDirector::BeginPlay()
 	NextSpecial = Now + 35.0;
 	NextAmbient = Now + 1.0;
 
+	if (HasAuthority() && !ABKBreak::Get(this))
+	{
+		GetWorld()->SpawnActor<ABKBreak>();
+	}
 	Boot();
 	ABKTest::Start(GetWorld());
 }
@@ -124,6 +129,10 @@ void ABKDirector::MulticastBlast_Implementation(FVector_NetQuantize At)
 	if (ABKFx* Fx = ABKFx::Get(this))
 	{
 		Fx->Blast(At);
+	}
+	if (ABKBreak* City = ABKBreak::Get(this))
+	{
+		City->Scorch(At, 190.0f);
 	}
 	BKAsset::Play(this, TEXT("Blast"), At, 1.0f, FMath::FRandRange(0.92f, 1.06f), 16000.0f);
 	if (Hero.IsValid())

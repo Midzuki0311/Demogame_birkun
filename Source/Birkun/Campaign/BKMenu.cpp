@@ -514,7 +514,7 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		{
 			Text(FString::Printf(TEXT("Убежище %d.  Записи доктора: %d из %d"), Director->Save->Place - 1, Director->CountPages(), PageCount()), 122 * S, 386 * S, 12, Warm, false, false);
 		}
-		Text(TEXT("Тестовая версия.  План города: © OpenStreetMap contributors (ODbL)"), 114 * S, H - 60 * S, 11, Dim, false, false);
+		Text(TEXT("Версия 1.2.  План города: © OpenStreetMap contributors (ODbL).  Car Concept: © Darmstadt Graphics Group (CC BY 4.0)"), 114 * S, H - 60 * S, 11, Dim, false, false);
 		if (!BKLan::Trouble.IsEmpty())
 		{
 			Text(BKLan::Trouble, 122 * S, H - 120 * S, 16, FLinearColor(1.0f, 0.4f, 0.3f), false, false);

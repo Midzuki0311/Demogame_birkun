@@ -9,9 +9,11 @@
 #include "GameFramework/SaveGame.h"
 #include "BKGuns.h"
 #include "Fonts/SlateFontInfo.h"
+#include "BKBreak.h"
 #include "BKCampaign.generated.h"
 
 class ABKDirector;
+class UInstancedStaticMeshComponent;
 class ABKHero;
 class ABKInfected;
 class USkeletalMeshComponent;
@@ -108,6 +110,22 @@ struct FBKHit
 
 	UPROPERTY()
 	bool bHead = false;
+};
+
+/** A bullet on its way. Lives on the machine of the one who fired */
+struct FBKBullet
+{
+	FVector At = FVector::ZeroVector;
+	FVector Speed = FVector::ZeroVector;
+	float Power = 0.0f;
+	float Gone = 0.0f;
+	float Age = 0.0f;
+	int32 Left = 1;			// bodies
+	int32 Walls = 2;		// thin walls
+	int32 Turns = 2;		// ricochets
+	uint8 Gun = 0;
+	bool bGlowing = false;
+	TArray<TWeakObjectPtr<ABKInfected>, TInlineAllocator<4>> Past;
 };
 
 UENUM()
@@ -301,6 +319,7 @@ protected:
 	double NextThink = 0.0;
 	double NextAttack = 0.0;
 	double StrikeAt = -1.0;
+	double NextGlass = 0.0;
 	double NextGrowl = 0.0;
 	double PoolAt = 0.0;
 	bool bPool = false;
@@ -487,6 +506,9 @@ public:
 	/** Host only: stands up in this place */
 	void Return(const FVector& At, float Yaw, float Part);
 	void Place(const FVector& At, float Yaw);
+
+	/** On the host: through a door, together with the friends who are near */
+	void WalkTo(const FVector& To, float Yaw);
 	void Push(const FVector& Velocity);
 	double DeadAt = 0.0;
 
@@ -570,6 +592,8 @@ protected:
 	void ServerShow(const FBKShow& New);
 	UFUNCTION(Server, Reliable)
 	void ServerHits(const TArray<FBKHit>& Hits);
+	UFUNCTION(Server, Reliable)
+	void ServerStrikes(const TArray<FBKStrike>& Strikes);
 	UFUNCTION(Server, Unreliable)
 	void ServerShot(uint8 Gun, FVector_NetQuantize To);
 	UFUNCTION(Server, Reliable)
@@ -602,6 +626,8 @@ protected:
 	void MulticastShot(uint8 Gun, FVector_NetQuantize To);
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastAct(uint8 What);
+	UFUNCTION(Client, Reliable)
+	void ClientDoor();
 	UFUNCTION(Client, Reliable)
 	void ClientPlace(FVector_NetQuantize At, float Yaw);
 	UFUNCTION(Client, Reliable)
@@ -639,7 +665,10 @@ protected:
 	void Shove();
 	void Trigger(bool bPressed);
 	void Fire(const FBKGun& Gun);
-	void FireRay(const FVector& Eye, const FVector& Muzzle, const FVector& Way, const FBKGun& Gun, bool bTracer, TArray<FBKHit>& Hits, FVector& End);
+	FVector Sight(const FVector& Eye, const FVector& Way) const;
+	bool FlyBullet(FBKBullet& Bullet, float DeltaSeconds, TArray<FBKHit>& Hits, TArray<FBKStrike>& Strikes);
+	void FlyBullets(float DeltaSeconds);
+	TArray<FBKBullet> Bullets;
 	void Begin(EDo What, float Seconds);
 	void PutDown(EBKItem Item, int32 Mag, int32 Reserve, bool bFar);
 	void Fly(const APlayerController* PC, float DeltaSeconds);

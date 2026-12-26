@@ -329,7 +329,7 @@ bool ABKTest::Do(const TArray<FString>& W)
 	}
 	if (What == TEXT("state") && Director)
 	{
-		UE_LOG(LogTemp, Display, TEXT("BKState %s: mode %d screen %d heroes %d friends %d infected %d kills %d goal '%s' finale %d left %d trouble '%s' games %d"), W.IsValidIndex(1) ? *W[1] : TEXT(""), static_cast<int32>(GetNetMode()), static_cast<int32>(Director->Screen), Director->GetHeroes().Num(), Director->GetFriends().Num(), Director->GetInfected().Num(), Director->Kills, *Director->GetObjective(), Director->bFinale ? 1 : 0, Director->Countdown, *BKLan::Trouble, BKLan::Found().Num());
+		UE_LOG(LogTemp, Display, TEXT("BKState %s: mode %d screen %d heroes %d friends %d infected %d kills %d goal '%s' finale %d left %d trouble '%s' games %d broken %d"), W.IsValidIndex(1) ? *W[1] : TEXT(""), static_cast<int32>(GetNetMode()), static_cast<int32>(Director->Screen), Director->GetHeroes().Num(), Director->GetFriends().Num(), Director->GetInfected().Num(), Director->Kills, *Director->GetObjective(), Director->bFinale ? 1 : 0, Director->Countdown, *BKLan::Trouble, BKLan::Found().Num(), ABKBreak::Get(this) ? ABKBreak::Get(this)->Count() : -1);
 		for (const ABKHero* It : Director->GetHeroes())
 		{
 			if (IsValid(It))
