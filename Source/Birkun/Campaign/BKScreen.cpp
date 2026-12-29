@@ -17,7 +17,9 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Engine/Texture2D.h"
 
 // ---------------------------------------------------------------- HUD
 
@@ -94,6 +96,12 @@ void ABKHUD::DrawHUD()
 		return;
 	}
 
+	if (Flyer && Flyer->Chart > 0)
+	{
+		DrawMap(Director, Flyer, W, H, S);
+		return;
+	}
+
 	// the city plan is made from open data, its licence asks for this line
 	if (Director->bVictory || GetWorld()->GetTimeSeconds() < 14.0f)
 	{
@@ -103,8 +111,8 @@ void ABKHUD::DrawHUD()
 	if (Flyer && Flyer->IsFlying())
 	{
 		const FVector At = Flyer->GetActorLocation();
-		Text(FString::Printf(TEXT("НОКЛИП    скорость %.0f м/с    высота %.0f м    место %.0f, %.0f"), Flyer->GetFlySpeed() / 100.0f, At.Z / 100.0f, At.X / 100.0f, -At.Y / 100.0f), W * 0.5f, 40 * S, 14, FLinearColor(1.0f, 0.8f, 0.45f), true);
-		Text(TEXT("W A S D лететь   Пробел / Ctrl вверх, вниз   Shift быстрее   колесо скорость   Tab следующее место   T фонарь   N выйти"), W * 0.5f, H - 70 * S, 12, White, true, false);
+		Text(FString::Printf(TEXT("ПОЛЁТ    скорость %.0f м/с    высота %.0f м    место %.0f, %.0f"), Flyer->GetFlySpeed() / 100.0f, At.Z / 100.0f, At.X / 100.0f, -At.Y / 100.0f), W * 0.5f, 40 * S, 14, FLinearColor(1.0f, 0.8f, 0.45f), true);
+		Text(TEXT("W A S D лететь   Пробел / Ctrl вверх, вниз   Shift быстрее   колесо скорость   Tab следующее место   T фонарь   M карта   K выйти"), W * 0.5f, H - 70 * S, 12, White, true, false);
 		if (Now < Flyer->NoteUntil)
 		{
 			Text(Flyer->Note, W * 0.5f, H * 0.2f, 24, White, true);
@@ -313,6 +321,11 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 		DrawRect(FLinearColor(1, 1, 1, 0.13f), X, H - 68 * S, 28 * S, 9 * S);
 		DrawRect(Life, X, H - 68 * S, 28 * S * Full, 9 * S);
 	}
+	if (Hero->GetHigh() > 0.0f)
+	{
+		Text(TEXT("Насвай"), 48 * S, H - 166 * S, 12, FLinearColor(0.62f, 0.85f, 0.42f), false);
+		Bar(118 * S, H - 158 * S, 180 * S, 5 * S, Hero->GetHigh(), FLinearColor(0.45f, 0.72f, 0.25f));
+	}
 	if (Hero->Stamina < 0.995f)
 	{
 		DrawRect(FLinearColor(0.75f, 0.78f, 0.8f, 0.9f), 48 * S, H - 54 * S, 307 * S * Hero->Stamina, 3 * S);
@@ -356,18 +369,6 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 			Text(Word, X + 13 * S, Y + 5 * S, 10, Ink, false, false);
 		}
 
-		// abilities: a tile fills up while it gets ready
-		static const TCHAR* const Keys[3] = { TEXT("Z"), TEXT("X"), TEXT("C") };
-		static const TCHAR* const Names[3] = { TEXT("Рывок"), TEXT("Приманка"), TEXT("Адреналин") };
-		for (int32 i = 0; i < 3; ++i)
-		{
-			const float X = W * 0.5f + (i - 1) * 118 * S - 27 * S, Y = H - 112 * S, Side = 54 * S;
-			const float Ready = Hero->GetAbilityReady(i);
-			DrawRect(FLinearColor(0, 0, 0, 0.45f), X, Y, Side, Side);
-			DrawRect(Ready >= 1.0f ? FLinearColor(0.24f, 0.55f, 0.66f, 0.75f) : FLinearColor(0.35f, 0.38f, 0.4f, 0.55f), X, Y + Side * (1.0f - Ready), Side, Side * Ready);
-			Text(Keys[i], X + Side * 0.5f, Y + 9 * S, 21, Ready >= 1.0f ? White : Grey, true);
-			Text(Names[i], X + Side * 0.5f, Y + Side + 6 * S, 11, Ready >= 1.0f ? White : Grey, true, false);
-		}
 		if (Hero->Near.IsValid() && !Hero->IsInMetro())
 		{
 			Text(Hero->Near->GetPrompt(Hero), W * 0.5f, H * 0.62f, 16, FLinearColor(1.0f, 0.86f, 0.55f), true);
@@ -379,7 +380,7 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 	}
 	if (GetWorld()->GetTimeSeconds() < 26.0f && !Car)
 	{
-		Text(TEXT("Shift бег   Ctrl присесть   ПКМ прицел   R перезарядка   V толкнуть   G выбросить   E взять / сесть / метро   1-4, Q, колесо: оружие   T фонарь   N ноклип   Esc меню"), W * 0.5f, H - 168.0f * S, 11, FLinearColor(0.85f, 0.87f, 0.88f), true, false);
+		Text(TEXT("Shift бег   Ctrl присесть   ПКМ прицел   R перезарядка   V толкнуть   G выбросить   E взять / сесть / метро   1-4, Q, колесо: оружие   X приманка   T фонарь   M карта   Esc меню"), W * 0.5f, H - 168.0f * S, 11, FLinearColor(0.85f, 0.87f, 0.88f), true, false);
 	}
 	if (Hero->Dark > 0.0f)
 	{
@@ -387,34 +388,214 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 	}
 }
 
+/** The plan of the lines like the one on the wall of a station */
 void ABKHUD::DrawMetro(const ABKHero* Hero, float W, float H, float S)
 {
-	const int32 Count = Hero->Stations.Num();
-	const float Wide = 620.0f * S, X = W * 0.5f - Wide * 0.5f, Y = H * 0.18f;
-	DrawRect(FLinearColor(0.01f, 0.015f, 0.025f, 0.9f), X, Y, Wide, 520.0f * S);
-	Text(BKStory::Word(TEXT("Название метро"), TEXT("Метро")), W * 0.5f, Y + 18 * S, 20, FLinearColor(1.0f, 0.8f, 0.45f), true);
-	Text(TEXT("Вверх / вниз: выбрать    Enter: ехать    E: закрыть"), W * 0.5f, Y + 62 * S, 11, FLinearColor(0.7f, 0.72f, 0.75f), true);
-	const int32 First = FMath::Clamp(Hero->Choice - 5, 0, FMath::Max(0, Count - 11));
-	for (int32 i = First; i < FMath::Min(Count, First + 11); ++i)
+	const float Wide = 1240.0f * S, Tall = 700.0f * S, X = W * 0.5f - Wide * 0.5f, Y = FMath::Max(76.0f * S, H * 0.5f - Tall * 0.5f);
+	DrawRect(FLinearColor(0.012f, 0.018f, 0.030f, 0.94f), X, Y, Wide, Tall);
+	DrawRect(FLinearColor(0.80f, 0.03f, 0.02f), X, Y, Wide / 3.0f, 5 * S);
+	DrawRect(FLinearColor(0.02f, 0.15f, 0.80f), X + Wide / 3.0f, Y, Wide / 3.0f, 5 * S);
+	DrawRect(FLinearColor(0.02f, 0.45f, 0.08f), X + Wide * 2.0f / 3.0f, Y, Wide / 3.0f, 5 * S);
+	Text(BKStory::Word(TEXT("Название метро"), TEXT("Метро")), X + 34 * S, Y + 24 * S, 22, FLinearColor(1.0f, 0.86f, 0.55f), false);
+	Text(TEXT("Стрелки: выбрать станцию    Enter: ехать    E: закрыть"), X + 34 * S, Y + 66 * S, 11, FLinearColor(0.62f, 0.66f, 0.72f), false);
+	static const FLinearColor Colors[3] = { FLinearColor(0.86f, 0.05f, 0.03f), FLinearColor(0.05f, 0.24f, 0.95f), FLinearColor(0.04f, 0.55f, 0.12f) };
+	static const TCHAR* const Titles[3] = { TEXT("Чиланзарская линия"), TEXT("Узбекистанская линия"), TEXT("Юнусабадская линия") };
+	auto Spot = [&](const FVector2f& P) -> FVector2f { return FVector2f(X + Wide * 0.5f + (P.X - 0.75f) * 68.0f * S, Y + Tall * 0.5f + 14 * S - P.Y * 46.0f * S); };
+	for (int32 k = 0; k < 3; ++k)
+	{
+		const TArray<FVector2f> Line = ABKMetro::PlanOf(k);
+		for (int32 i = 0; i + 1 < Line.Num(); ++i)
+		{
+			const FVector2f A = Spot(Line[i]), B = Spot(Line[i + 1]);
+			FCanvasLineItem Item{ FVector2D(A), FVector2D(B) };
+			Item.LineThickness = 7.0f * S;
+			Item.SetColor(Colors[k]);
+			Item.BlendMode = SE_BLEND_Opaque;
+			Canvas->DrawItem(Item);
+		}
+		DrawRect(Colors[k], X + 36 * S, Y + Tall - (102 - k * 26) * S, 26 * S, 7 * S);
+		Text(Titles[k], X + 74 * S, Y + Tall - (111 - k * 26) * S, 11, FLinearColor(0.8f, 0.82f, 0.85f), false);
+	}
+	auto Dot = [&](const FVector2f& At, float R, const FLinearColor& Color)
+	{
+		FCanvasNGonItem Item{ FVector2D(At), FVector2D(R, R), 20, Color };
+		Canvas->DrawItem(Item);
+	};
+	static const TCHAR* const Joined[3][2] = { { TEXT("Paxtakor"), TEXT("Alisher Navoiy") }, { TEXT("Amir Temur xiyoboni"), TEXT("Yunus Rajabiy") }, { TEXT("Oybek"), TEXT("Mingoʻrik") } };
+	for (const auto& It : Joined)
+	{
+		FVector2f A, B;
+		int32 Line = 0;
+		if (ABKMetro::OnPlan(It[0], A, Line) && ABKMetro::OnPlan(It[1], B, Line))
+		{
+			FCanvasLineItem Item(FVector2D(Spot(A)), FVector2D(Spot(B)));
+			Item.LineThickness = 12.0f * S;
+			Item.SetColor(FLinearColor(0.75f, 0.76f, 0.78f));
+			Canvas->DrawItem(Item);
+		}
+	}
+	const float Beat = 0.5f + 0.5f * FMath::Sin(GetWorld()->GetRealTimeSeconds() * 5.0f);
+	for (int32 i = 0; i < Hero->Stations.Num(); ++i)
 	{
 		const ABKMetro* It = Hero->Stations[i];
-		if (!IsValid(It))
+		FVector2f P;
+		int32 Line = 0;
+		if (!IsValid(It) || !ABKMetro::OnPlan(It->Station, P, Line))
 		{
 			continue;
 		}
-		const float Row = Y + (104 + (i - First) * 35) * S;
-		if (i == Hero->Choice)
+		const FVector2f At = Spot(P);
+		const bool bHere = It == Hero->Metro.Get(), bWant = i == Hero->Choice;
+		if (bWant)
 		{
-			DrawRect(FLinearColor(0.12f, 0.22f, 0.34f, 0.95f), X + 20 * S, Row - 4 * S, Wide - 40 * S, 33 * S);
+			Dot(At, (15 + 3 * Beat) * S, FLinearColor(1.0f, 0.72f, 0.12f));
 		}
-		DrawRect(It->Line, X + 34 * S, Row + 5 * S, 14 * S, 14 * S);
-		Text(BKStory::Place(It->Station), X + 64 * S, Row, 14, FLinearColor(0.95f, 0.95f, 0.92f), false);
+		Dot(At, 10 * S, FLinearColor(0.01f, 0.015f, 0.025f));
+		Dot(At, 7 * S, bHere ? FLinearColor(1.0f, 0.72f, 0.12f) : FLinearColor(0.93f, 0.94f, 0.95f));
+		// names do not lie on the lines
+		const bool bLeft = Line == 1 && P.Y < -0.5f, bUnder = It->Station == TEXT("Paxtakor") || It->Station == TEXT("Amir Temur xiyoboni"), bOver = It->Station == TEXT("Mustaqillik maydoni") || It->Station == TEXT("Xalqlar doʻstligi") || It->Station == TEXT("Buyuk ipak yoʻli");
+		const FString Name = BKStory::Place(It->Station);
+		const FLinearColor Ink = bWant ? FLinearColor(1.0f, 0.86f, 0.45f) : FLinearColor(0.86f, 0.88f, 0.9f);
+		if (bUnder || bOver)
+		{
+			Text(Name, At.X, At.Y + (bUnder ? 13 : -32) * S, bWant ? 13 : 11, Ink, true);
+		}
+		else if (bLeft)
+		{
+			Text(Name, At.X - (18 + Name.Len() * (bWant ? 8.2f : 7.0f)) * S, At.Y - 10 * S, bWant ? 13 : 11, Ink, false);
+		}
+		else
+		{
+			Text(Name, At.X + 18 * S, At.Y - 10 * S, bWant ? 13 : 11, Ink, false);
+		}
+	}
+	if (Hero->Stations.IsValidIndex(Hero->Choice) && IsValid(Hero->Stations[Hero->Choice]))
+	{
+		const ABKMetro* It = Hero->Stations[Hero->Choice];
 		const float Far = static_cast<float>(FVector::Dist2D(It->GetActorLocation(), Hero->GetActorLocation())) / 100000.0f;
-		Text(Far < 0.15f ? FString(TEXT("вы здесь")) : FString::Printf(TEXT("%.1f км"), Far), X + Wide - 150 * S, Row, 13, FLinearColor(0.7f, 0.72f, 0.75f), false);
+		Text(It == Hero->Metro.Get() ? FString(TEXT("Вы здесь")) : FString::Printf(TEXT("%s: %.1f км"), *BKStory::Place(It->Station), Far), X + Wide - 330 * S, Y + 30 * S, 16, FLinearColor(1.0f, 0.86f, 0.45f), false);
 	}
 }
 
 /** A strip with the sides of the world, the goal and the friends */
+/** The plan of the whole city. The first press shows the streets around, the second one everything */
+void ABKHUD::DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, float H, float S)
+{
+	if (!Chart)
+	{
+		Chart = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Birkun/UI/T_Map15.T_Map15"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		TArray<FString> Lines;
+		FFileHelper::LoadFileToStringArray(Lines, *(FPaths::ProjectContentDir() / TEXT("Text/map.txt")));
+		for (const FString& It : Lines)
+		{
+			TArray<FString> P;
+			It.ParseIntoArray(P, TEXT(" "));
+			if (P.Num() > 3)
+			{
+				FMark& New = Marks.AddDefaulted_GetRef();
+				New.bMetro = P[0] == TEXT("M");
+				New.At = FVector2D(FCString::Atod(*P[1]), FCString::Atod(*P[2]));
+				P.RemoveAt(0, 3);
+				New.Name = FString::Join(P, TEXT(" "));
+			}
+		}
+	}
+	const bool bAll = Me->Chart == 2;
+	const float Side = H - 120.0f * S, Left = (W - Side) * 0.5f, Top = 72.0f * S;
+	DrawRect(FLinearColor(0.004f, 0.005f, 0.006f, 0.82f), 0, 0, W, H);
+	constexpr double Whole = 1200000.0;		// 12 km
+	const double View = bAll ? Whole : 260000.0;
+	const FVector Here = Me->GetActorLocation();
+	FVector2D Mid = bAll ? FVector2D::ZeroVector : FVector2D(Here);
+	const double Edge = (Whole - View) * 0.5;
+	Mid.X = FMath::Clamp(Mid.X, -Edge, Edge);
+	Mid.Y = FMath::Clamp(Mid.Y, -Edge, Edge);
+	if (Chart)
+	{
+		const float Part = static_cast<float>(View / Whole);
+		const float U = static_cast<float>((Mid.X - View * 0.5) / Whole + 0.5), V = static_cast<float>((Mid.Y - View * 0.5) / Whole + 0.5);
+		DrawTexture(Chart, Left, Top, Side, Side, U, V, Part, Part, FLinearColor(1.35f, 1.35f, 1.35f), BLEND_Opaque);
+	}
+	auto Put = [&](const FVector2D& At, FVector2D& Out) -> bool
+	{
+		Out = FVector2D(Left + ((At.X - Mid.X) / View + 0.5) * Side, Top + ((At.Y - Mid.Y) / View + 0.5) * Side);
+		return Out.X > Left + 4 && Out.X < Left + Side - 4 && Out.Y > Top + 4 && Out.Y < Top + Side - 4;
+	};
+	auto Dot = [&](const FVector2D& P, float R, const FLinearColor& Color)
+	{
+		for (int32 i = 0; i < 9; ++i)
+		{
+			const float Y = (i - 4) / 4.5f;
+			const float Half = FMath::Sqrt(1.0f - Y * Y) * R;
+			DrawRect(Color, P.X - Half, P.Y + Y * R - R / 9.0f, Half * 2.0f, R / 4.2f);
+		}
+	};
+	FVector2D P;
+	TArray<FBox2D> Taken;
+	for (const FMark& It : Marks)
+	{
+		if (Put(It.At, P))
+		{
+			Dot(P, (It.bMetro ? 8.0f : 5.0f) * S, FLinearColor(0, 0, 0, 0.8f));
+			Dot(P, (It.bMetro ? 6.5f : 3.8f) * S, It.bMetro ? FLinearColor(0.16f, 0.45f, 0.95f) : FLinearColor(0.95f, 0.72f, 0.3f));
+			if (It.bMetro)
+			{
+				Text(TEXT("М"), P.X, P.Y - 8.0f * S, 9, FLinearColor::White, true);
+			}
+			const float Half = WidthOf(It.Name, bAll ? 9 : 13) * 0.5f + 2.0f;
+			const FBox2D Room(FVector2D(P.X - Half, P.Y + 9.0f * S), FVector2D(P.X + Half, P.Y + (bAll ? 22.0f : 28.0f) * S));
+			if (Taken.ContainsByPredicate([&Room](const FBox2D& Other) { return Other.Intersect(Room); }))
+			{
+				continue;
+			}
+			Taken.Add(Room);
+			Text(It.Name, P.X, P.Y + 8.0f * S, bAll ? 9 : 13, It.bMetro ? FLinearColor(0.72f, 0.86f, 1.0f) : FLinearColor(1.0f, 0.88f, 0.62f), true);
+		}
+	}
+	if (!Director->bVictory && !Director->ObjectiveLocation.IsZero())
+	{
+		const bool bIn = Put(FVector2D(Director->ObjectiveLocation), P);
+		P.X = FMath::Clamp(P.X, static_cast<double>(Left + 14 * S), static_cast<double>(Left + Side - 14 * S));
+		P.Y = FMath::Clamp(P.Y, static_cast<double>(Top + 14 * S), static_cast<double>(Top + Side - 14 * S));
+		Dot(P, (10.0f + 2.5f * FMath::Sin(GetWorld()->GetRealTimeSeconds() * 5.0f)) * S, FLinearColor(1.0f, 0.2f, 0.1f, 0.9f));
+		if (bIn)
+		{
+			Text(TEXT("Цель"), P.X, P.Y - 34.0f * S, 13, FLinearColor(1.0f, 0.5f, 0.4f), true);
+		}
+	}
+	for (const ABKHero* It : Director->GetHeroes())
+	{
+		if (IsValid(It) && It != Me && Put(FVector2D(It->GetActorLocation()), P))
+		{
+			Dot(P, 7.0f * S, It->GetColor());
+			Text(It->GetNick(), P.X, P.Y - 28.0f * S, 11, It->GetColor(), true);
+		}
+	}
+	for (const ABKFriend* It : Director->GetFriends())
+	{
+		if (IsValid(It) && Put(FVector2D(It->GetActorLocation()), P))
+		{
+			Dot(P, 5.0f * S, It->GetFriendColor());
+		}
+	}
+	if (Put(FVector2D(Here), P))
+	{
+		const float Yaw = FMath::DegreesToRadians(Me->GetControlRotation().Yaw);
+		const FVector2D F(FMath::Cos(Yaw), FMath::Sin(Yaw)), R(-F.Y, F.X);
+		for (int32 i = 0; i < 26; ++i)
+		{
+			const float T = i / 25.0f;
+			const FVector2D A = P + F * (17.0f - 30.0f * T) * S + R * T * 11.0f * S, B = P + F * (17.0f - 30.0f * T) * S - R * T * 11.0f * S;
+			DrawLine(A.X, A.Y, B.X, B.Y, FLinearColor(0.35f, 1.0f, 0.5f), 2.2f * S);
+		}
+	}
+	DrawRect(FLinearColor(0.8f, 0.8f, 0.75f, 0.6f), Left, Top - 2, Side, 2);
+	DrawRect(FLinearColor(0.8f, 0.8f, 0.75f, 0.6f), Left, Top + Side, Side, 2);
+	Text(bAll ? TEXT("ТАШКЕНТ, ВЕСЬ ГОРОД") : TEXT("КАРТА"), W * 0.5f, 26.0f * S, 22, FLinearColor(0.95f, 0.93f, 0.86f), true);
+	Text(bAll ? TEXT("M: убрать карту") : TEXT("M: весь город"), W * 0.5f, H - 38.0f * S, 12, FLinearColor(0.85f, 0.87f, 0.88f), true, false);
+	Text(TEXT("© OpenStreetMap contributors"), Left + Side - 200.0f * S, H - 38.0f * S, 9, FLinearColor(0.6f, 0.62f, 0.64f), false, false);
+}
+
 void ABKHUD::DrawCompass(const ABKDirector* Director, float W, float S)
 {
 	const ABKHero* Hero = Director->GetHero();

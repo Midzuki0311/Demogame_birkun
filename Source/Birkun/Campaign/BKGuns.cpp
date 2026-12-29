@@ -18,8 +18,23 @@
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "HAL/IConsoleManager.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
+
+static TAutoConsoleVariable<float> CVarBaseY(TEXT("bk.BaseY"), 4.5f, TEXT("models of the pack: from the top of the grip to the palm, along"));
+static TAutoConsoleVariable<float> CVarBaseZ(TEXT("bk.BaseZ"), 1.5f, TEXT("models of the pack: from the top of the grip to the palm, up"));
+
+FVector FBKGun::Base() const
+{
+	static const FVector Out(0.0, CVarBaseY.GetValueOnAnyThread(), CVarBaseZ.GetValueOnAnyThread());
+	if (Model[0] == TEXT('/'))
+	{
+		return Out;
+	}
+	// our own models: the palm lies on the thin neck of the stock, or at the top of the grip
+	return Pellets > 1 ? FVector(0.0, 4.0, -7.0) : Zoom < 30.0f ? FVector(0.0, 3.5, 0.5) : IsPistol() ? FVector::ZeroVector : FVector(0.0, 4.0, -5.5);
+}
 
 const FBKGun& FBKGun::Get(int32 Id)
 {
@@ -39,12 +54,13 @@ const FBKGun& FBKGun::Get(int32 Id)
 	static const TArray<FBKGun> Real = []()
 	{
 		TArray<FBKGun> Out(All, Num);
-		const FVector Shift(0.0, 4.5, 9.5);
+		const FVector Own(0.0, 4.5, 9.5);
 		for (int32 i = 1; i < Num; ++i)
 		{
 			for (FVector* It : { &Out[i].Guard, &Out[i].RearSight, &Out[i].FrontSight, &Out[i].Muzzle, &Out[i].Magazine })
 			{
-				*It += Shift;
+				// the pack and the long rifle are measured from the start of the mesh, the other two from the top of the grip
+				*It += Out[i].Base() + (Out[i].Model[0] == TEXT('/') || Out[i].Zoom < 30.0f ? FVector::ZeroVector : Own);
 			}
 		}
 		return Out;
@@ -60,6 +76,35 @@ void FBKGun::Seat(USceneComponent* Thing, const FBKGun* Gun)
 	Thing->SetRelativeScale3D(Scale);
 }
 
+float FBKGun::Butt() const
+{
+	static TMap<FString, float> Known;
+	const FString Key = Path();
+	if (const float* Found = Known.Find(Key))
+	{
+		return *Found;
+	}
+	const UStaticMesh* Mesh = BKAsset::Mesh(Key);
+	const float Out = Mesh ? FMath::Clamp(static_cast<float>(-(Mesh->GetBoundingBox().Min.Y + Base().Y)), 3.0f, 36.0f) : 20.0f;
+	return Known.Add(Key, Out);
+}
+
+void FBKGun::Fit(UBKAnim* Body, const FBKGun* Gun)
+{
+	if (Body)
+	{
+		Body->Stance = !Gun ? 0 : Gun->IsPistol() ? 2 : 1;
+		Body->Guard = Gun ? Gun->Guard : FVector::ZeroVector;
+		if (Gun)
+		{
+			Body->Rear = Gun->RearSight;
+			Body->Magazine = Gun->Magazine;
+			Body->Butt = Gun->Butt();
+			Body->bShells = Gun->Shells();
+		}
+	}
+}
+
 namespace BKAsset
 {
 	UStaticMesh* Mesh(const FString& Path)
@@ -67,18 +112,53 @@ namespace BKAsset
 		return LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
 	}
 
+	/** S_Name, or one of the recordings S_Name_1, S_Name_2... never the same one twice in a row */
 	USoundBase* Sound(const TCHAR* Name)
 	{
-		static TMap<FString, TWeakObjectPtr<USoundBase>> Known;
-		TWeakObjectPtr<USoundBase>& Slot = Known.FindOrAdd(Name);
-		if (!Slot.IsValid())
+		struct FTakes
 		{
-			Slot = LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/Birkun/Sound/S_%s.S_%s"), Name, Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+			TArray<USoundBase*> All;
+			int32 Last = -1;
+		};
+		static TMap<FString, FTakes> Known;
+		FTakes* Slot = Known.Find(Name);
+		if (!Slot)
+		{
+			Slot = &Known.Add(Name);
+			auto Load = [Slot](const FString& Full)
+			{
+				USoundBase* New = LoadObject<USoundBase>(nullptr, *FString::Printf(TEXT("/Game/Birkun/Sound/S_%s.S_%s"), *Full, *Full), nullptr, LOAD_NoWarn | LOAD_Quiet);
+				if (New)
+				{
+					New->AddToRoot();
+					Slot->All.Add(New);
+				}
+				return New != nullptr;
+			};
+			int32 i = 1;
+			while (i < 25 && Load(FString::Printf(TEXT("%s_%d"), Name, i)))
+			{
+				++i;
+			}
+			if (Slot->All.IsEmpty())
+			{
+				Load(Name);
+			}
 		}
-		return Slot.Get();
+		if (Slot->All.IsEmpty())
+		{
+			return nullptr;
+		}
+		int32 Take = FMath::RandRange(0, Slot->All.Num() - 1);
+		if (Take == Slot->Last)
+		{
+			Take = (Take + 1) % Slot->All.Num();
+		}
+		Slot->Last = Take;
+		return Slot->All[Take];
 	}
 
-	static USoundAttenuation* Attenuation(float Range)
+	USoundAttenuation* Attenuation(float Range)
 	{
 		static TMap<int32, TWeakObjectPtr<USoundAttenuation>> Known;
 		TWeakObjectPtr<USoundAttenuation>& Slot = Known.FindOrAdd(FMath::RoundToInt32(Range));
@@ -379,16 +459,96 @@ void ABKFx::Struck(const FVector& At, const FVector& N, EBKStuff Stuff, float Si
 		Chips(At, N, 7, FLinearColor::White, 2.2f * Size, true, 220.0f);
 		break;
 	case EBKStuff::Water:
-		for (int32 i = 0; i < 5; ++i)
-		{
-			Puff(At, FLinearColor(0.55f, 0.6f, 0.62f, 0.55f), FMath::FRandRange(4.0f, 9.0f), 34.0f, 0.5f, FVector(FMath::FRandRange(-40.0f, 40.0f), FMath::FRandRange(-40.0f, 40.0f), FMath::FRandRange(160.0f, 420.0f)), 0.0f, 900.0f);
-		}
+		Drip(At, 0.7f + 0.3f * Size, false);
 		break;
 	default:
-		Dust(FLinearColor(0.40f, 0.375f, 0.34f, 0.55f), 3, 9.0f, 1.0f, 95.0f);
+		Dust(FLinearColor(0.30f, 0.28f, 0.25f, 0.30f), 3, 7.0f, 0.8f, 95.0f);
 		Chips(At, N, 6, FLinearColor(0.36f, 0.34f, 0.31f), 2.0f * Size, false, 290.0f);
 		Puff(At + N * 2.0f, FLinearColor(1.0f, 0.55f, 0.18f, 1.0f), 3.0f, 10.0f, 0.05f, N * 40.0f, 9.0f);
 		break;
+	}
+}
+
+bool ABKFx::Water(const UWorld* World, const FVector& At, float Down, FVector& Out, const AActor* Ignore)
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKWet), true, Ignore);
+	Params.bReturnFaceIndex = true;
+	if (!World || !World->LineTraceSingleByChannel(Hit, At, At - FVector(0, 0, Down), ECC_Visibility, Params) || ABKBreak::Stuff(Hit) != EBKStuff::Water)
+	{
+		return false;
+	}
+	Out = Hit.ImpactPoint;
+	return true;
+}
+
+bool ABKFx::Ice(const UWorld* World, const FVector& At, float Down, const AActor* Ignore)
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKIce), true, Ignore);
+	Params.bReturnFaceIndex = true;
+	if (!World || !World->LineTraceSingleByChannel(Hit, At, At - FVector(0, 0, Down), ECC_Visibility, Params) || !Hit.GetComponent() || Hit.FaceIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	int32 Section = 0;
+	const UMaterialInterface* Skin = Hit.GetComponent()->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, Section);
+	return Skin && (Skin->GetName().Contains(TEXT("PL_Ice")) || Skin->GetName().Contains(TEXT("HA_Ice")));
+}
+
+void ABKFx::Drip(const FVector& At, float Force, bool bSound)
+{
+	// a crown of drops, a thin column in the middle, then rings
+	const int32 Count = FMath::RoundToInt32(5 + 9 * Force);
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const float A = UE_TWO_PI * i / Count + FMath::FRandRange(-0.3f, 0.3f), Out = FMath::FRandRange(50.0f, 120.0f) * Force;
+		Puff(At + FVector(0, 0, 2), FLinearColor(0.60f, 0.66f, 0.68f, 0.55f), FMath::FRandRange(1.6f, 3.6f), 3.0f, FMath::FRandRange(0.35f, 0.65f), FVector(FMath::Cos(A) * Out, FMath::Sin(A) * Out, FMath::FRandRange(130.0f, 330.0f) * Force), 0.0f, 900.0f);
+	}
+	for (int32 i = 0; i < 3; ++i)
+	{
+		Puff(At, FLinearColor(0.62f, 0.67f, 0.69f, 0.38f), 6.0f * Force, 30.0f * Force, 0.45f, FVector(0, 0, FMath::FRandRange(170.0f, 430.0f) * Force), 0.0f, 900.0f);
+	}
+	if (UMaterialInterface* Ring = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Birkun/Life/M_BK_Ring.M_BK_Ring"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		FRing* Free = nullptr;
+		for (FRing& It : Rings)
+		{
+			if (It.Age >= It.Life)
+			{
+				Free = &It;
+				break;
+			}
+		}
+		if (!Free && Rings.Num() < 24)
+		{
+			UStaticMeshComponent* New = NewObject<UStaticMeshComponent>(this);
+			New->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
+			New->SetupAttachment(RootComponent);
+			New->SetUsingAbsoluteLocation(true);
+			New->SetUsingAbsoluteRotation(true);
+			New->SetUsingAbsoluteScale(true);
+			New->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			New->SetCastShadow(false);
+			New->RegisterComponent();
+			New->SetMaterial(0, Ring);
+			Free = &Rings.AddDefaulted_GetRef();
+			Free->Mesh = New;
+			Free->Skin = New->CreateDynamicMaterialInstance(0);
+			RingKeep.Add(New);
+		}
+		if (Free && Free->Mesh.IsValid())
+		{
+			Free->Age = 0.0f;
+			Free->Life = 1.1f + 0.7f * Force;
+			Free->Size = 30.0f + 130.0f * Force;
+			Free->Mesh->SetWorldLocation(At + FVector(0, 0, 0.7f));
+			Free->Mesh->SetVisibility(true);
+		}
+	}
+	if (bSound)
+	{
+		BKAsset::Play(this, Force < 0.6f ? TEXT("WaterStep") : TEXT("WaterHit"), At, 0.4f + 0.4f * Force, FMath::FRandRange(0.9f, 1.12f), 2600.0f);
 	}
 }
 
@@ -479,6 +639,17 @@ void ABKFx::Tick(float DeltaSeconds)
 		FlashLeft -= DeltaSeconds;
 		Flash->SetIntensity(240000.0f * FMath::Max(0.0f, FlashLeft / 0.18f));
 		Flash->SetVisibility(FlashLeft > 0.0f);
+	}
+	for (FRing& It : Rings)
+	{
+		if (It.Age < It.Life && It.Mesh.IsValid() && It.Skin.IsValid())
+		{
+			It.Age += DeltaSeconds;
+			const float T = FMath::Clamp(It.Age / It.Life, 0.0f, 1.0f);
+			It.Mesh->SetWorldScale3D(FVector(FMath::Max(0.05f, It.Size * FMath::Sqrt(T) / 50.0f), FMath::Max(0.05f, It.Size * FMath::Sqrt(T) / 50.0f), 1.0f));
+			It.Skin->SetScalarParameterValue(TEXT("Alpha"), FMath::Square(1.0f - T));
+			It.Mesh->SetVisibility(T < 1.0f);
+		}
 	}
 	const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
 	const FVector Eye = Camera ? Camera->GetCameraLocation() : FVector::ZeroVector;
@@ -596,6 +767,7 @@ const TCHAR* ABKPickup::ItemName(EBKItem InItem)
 	case EBKItem::Grenade: return TEXT("Граната");
 	case EBKItem::Medkit: return TEXT("Аптечка");
 	case EBKItem::Ammo: return TEXT("Патроны");
+	case EBKItem::Naswai: return TEXT("Насвай");
 	default: return FBKGun::Get(static_cast<int32>(InItem)).Name;
 	}
 }
@@ -608,6 +780,7 @@ void ABKPickup::Show()
 	case EBKItem::Grenade: Path = TEXT("/Game/FPS_Weapon_Bundle/Weapons/Meshes/G67_Grenade/SM_G67"); break;
 	case EBKItem::Medkit: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit"); break;
 	case EBKItem::Ammo: Path = TEXT("/Game/Birkun/Props/Mesh/SM_PH_AmmoBox"); break;
+	case EBKItem::Naswai: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Naswai"); break;
 	default: Path = FBKGun::Get(static_cast<int32>(Item)).Path(); break;
 	}
 	if (UStaticMesh* Mesh = BKAsset::Mesh(Path))
@@ -640,7 +813,11 @@ void ABKPickup::BeginPlay()
 {
 	Super::BeginPlay();
 	Show();
-	if (HasAuthority() && Mag < 0 && Reserve < 0)
+	if (HasAuthority() && Mag < 0 && Reserve < 0 && Item == EBKItem::Naswai)
+	{
+		Home = GetActorTransform();	// somebody left it here: on a bench, on a table
+	}
+	else if (HasAuthority() && Mag < 0 && Reserve < 0)
 	{
 		// a thing of the level: it drops from a hand height and lies the way it falls
 		const bool bLong = static_cast<int32>(Item) < FBKGun::Num;

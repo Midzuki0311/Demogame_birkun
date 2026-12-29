@@ -10,6 +10,7 @@ class ABKHero;
 enum class EBKStuff : uint8;
 class UBoxComponent;
 class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UPointLightComponent;
 class USoundBase;
 class UStaticMesh;
@@ -29,7 +30,8 @@ enum class EBKItem : uint8
 	Quiet,
 	Grenade,
 	Medkit,
-	Ammo
+	Ammo,
+	Naswai
 };
 
 /** Numbers of one gun. Lengths are in centimetres along the model: Y is forward, Z is up */
@@ -67,11 +69,17 @@ struct FBKGun
 	/** Goes through a thin wall */
 	float Pass() const { return Zoom < 30.0f ? 2.2f : IsPistol() || Pellets > 1 ? 0.55f : 1.0f; }
 	bool IsPistol() const { return Slot == 1; }
+	/** Loaded by hand, one after another, without a magazine */
+	bool Shells() const { return Pellets > 1 || Mag == 1; }
 	FString Path() const { return Model[0] == TEXT('/') ? FString(Model) : FString(TEXT("/Game/Birkun/Weapons/")) + Model; }
 	/** Models of the Epic pack begin at the top of the grip, our own ones in the middle of the palm */
-	FVector Base() const { return Model[0] == TEXT('/') ? FVector(0.0, 4.5, 9.5) : FVector::ZeroVector; }
+	FVector Base() const;
 	/** Put a model into the hand it is attached to. No gun: the thing lies in the palm as it is */
 	static void Seat(USceneComponent* Thing, const FBKGun* Gun);
+	/** From the palm to the end of the stock */
+	float Butt() const;
+	/** Tells the body how to hold this gun. Nothing: empty hands */
+	static void Fit(class UBKAnim* Body, const FBKGun* Gun);
 	static const FBKGun& Get(int32 Id);
 	static constexpr int32 Num = 8;
 };
@@ -80,6 +88,7 @@ namespace BKAsset
 {
 	UStaticMesh* Mesh(const FString& Path);
 	USoundBase* Sound(const TCHAR* Name);
+	class USoundAttenuation* Attenuation(float Range);
 	void Play(const UObject* World, const TCHAR* Name, const FVector& At, float Volume = 1.0f, float Pitch = 1.0f, float Range = 4000.0f);
 	void Play2D(const UObject* World, const TCHAR* Name, float Volume = 1.0f, float Pitch = 1.0f);
 }
@@ -102,6 +111,13 @@ public:
 	/** Dust, chips and sparks of a bullet in this stuff */
 	void Struck(const FVector& At, const FVector& Normal, EBKStuff Stuff, float Size);
 	void Sparks(const FVector& At, const FVector& Way, int32 Count);
+
+	/** Rings on the water, drops and the sound. Force 1 is a bullet, 0.4 a step */
+	void Drip(const FVector& At, float Force, bool bSound = true);
+	/** The surface of water under this place, if there is any */
+	static bool Water(const UWorld* World, const FVector& At, float Down, FVector& Out, const AActor* Ignore = nullptr);
+	/** A rink is under the feet */
+	static bool Ice(const UWorld* World, const FVector& At, float Down, const AActor* Ignore = nullptr);
 
 	/** Small solid pieces that fly, fall and lie for a while */
 	void Chips(const FVector& At, const FVector& Way, int32 Count, const FLinearColor& Color, float Size, bool bGlass, float Speed = 260.0f);
@@ -163,6 +179,19 @@ protected:
 
 	TArray<FPiece> Pieces;
 	int32 NextPiece[2] = { 0, 0 };
+
+	struct FRing
+	{
+		TWeakObjectPtr<UStaticMeshComponent> Mesh;
+		TWeakObjectPtr<UMaterialInstanceDynamic> Skin;
+		float Age = 1.0f;
+		float Life = 0.0f;
+		float Size = 0.0f;
+	};
+	TArray<FRing> Rings;
+
+	UPROPERTY()
+	TArray<UStaticMeshComponent*> RingKeep;
 
 	TArray<FBit> Bits;
 	int32 Next[3] = { 0, 0, 0 };

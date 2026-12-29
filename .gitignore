@@ -33,3 +33,10 @@ Plugins/DLSS/
 Plugins/StreamlineNGXCommon/
 
 Build/Windows/FileOpenOrder/
+
+# too big for git: they lie in BigFiles by parts
+Content/Birkun/Maps/L_TashkentCity.umap
+Content/Birkun/Textures/T_Sky15.uasset
+
+# made of the people of City Sample Crowds
+Content/Birkun/People/Far/

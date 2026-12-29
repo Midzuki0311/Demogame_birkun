@@ -812,8 +812,8 @@ void ABKBreak::Mark(const FHitResult& Hit, EBKStuff What, const FVector& Way, fl
 	{
 		Comp->AddImpulseAtLocation(Way * 1600.0f * Size, At);
 	}
-	static const TCHAR* const Sounds[7] = { TEXT("HitStone"), TEXT("HitMetal"), TEXT("HitWood"), TEXT("HitSoil"), TEXT("HitSoil"), TEXT("HitGlass"), TEXT("HitSoil") };
-	static constexpr int32 Counts[7] = { 4, 4, 3, 2, 2, 3, 2 };
+	static const TCHAR* const Sounds[7] = { TEXT("HitStone"), TEXT("HitMetal"), TEXT("HitWood"), TEXT("HitSoil"), TEXT("HitSoil"), TEXT("HitGlass"), TEXT("WaterHit") };
+	static constexpr int32 Counts[7] = { 4, 4, 3, 2, 2, 3, 4 };
 	Noise(this, Sounds[int32(What)], Counts[int32(What)], At, 0.75f * FMath::Sqrt(Size), 3600.0f);
 	if (Fx)
 	{

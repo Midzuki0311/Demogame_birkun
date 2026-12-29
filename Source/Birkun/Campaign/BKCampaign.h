@@ -16,7 +16,9 @@ class ABKDirector;
 class UInstancedStaticMeshComponent;
 class ABKHero;
 class ABKInfected;
+class ABKCivil;
 class USkeletalMeshComponent;
+class UTexture2D;
 class UStaticMeshComponent;
 class UPointLightComponent;
 class USoundBase;
@@ -44,8 +46,17 @@ namespace BK
 	/** The nearest one of the players who can still fight */
 	ABKHero* Closest(const UObject* World, const FVector& To, bool bOnlyUp = true);
 
+	/** There is a navigation mesh under this place */
+	bool OnNav(const UWorld* World, const FVector& At);
+
 	/** Walks straight to the target where there is no navigation mesh, going around walls */
 	void Steer(ACharacter* Who, const FVector& Target, float Stop, float Side);
+
+	/** Far ones slide along the navigation mesh without feeling the walls: many times cheaper */
+	void Glide(ACharacter* Who, bool bWant);
+
+	/** Only the direction of the next step, zero when it is close enough */
+	FVector Around(const ACharacter* Who, const FVector& Target, float Stop, float Side);
 }
 
 UENUM(BlueprintType)
@@ -76,6 +87,14 @@ struct FBKBirth
 
 	UPROPERTY()
 	int32 Seed = 0;
+
+	/** 0 drags the feet, 1 jogs, 2 runs as fast as he can */
+	UPROPERTY()
+	uint8 Gait = 0;
+
+	/** Lies like a dead body until somebody comes near: 0 stands, 1..3 how he gets up */
+	UPROPERTY()
+	uint8 Lies = 0;
 };
 
 USTRUCT()
@@ -263,7 +282,23 @@ public:
 	void Wound(float Damage, const FVector& Way, bool bHead, AActor* Causer);
 
 	/** Makes the infected start chasing */
-	void Alert() { bHunting = true; }
+	void Alert();
+
+	/** Heard something: goes to look */
+	void Hear(const FVector& At);
+
+	bool IsHunting() const { return bHunting; }
+	bool IsLying() const { return Birth.Lies && !bRisen; }
+	/** Where he goes when nobody is around */
+	bool Going(FVector& Out) const { Out = Goal; return bGoal && !bHunting; }
+	/** Lies among the bodies. Right after Setup */
+	/** A bitten person stands up with the same face */
+	void Turned(int32 Seed);
+
+	/** One of the far crowd came near: the same clothes */
+	void Born(int32 Seed, uint8 Gait);
+
+	void LieDown() { Birth.Lies = static_cast<uint8>(FMath::RandRange(1, 3)); bHunting = false; }
 
 	bool IsDead() const { return End.bDead; }
 	EBKInfectedType GetInfectedType() const { return Birth.Type; }
@@ -279,6 +314,10 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type Why) override;
 
 	void Think();
+	void Roam(double Now);
+	void Care();
+	void Lay();
+	FVector Sideways(const AActor* Prey, float Distance) const;
 	void Strike();
 	void Die(const FVector& Impulse);
 	void Fall();
@@ -291,6 +330,10 @@ protected:
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastBlow(uint8 Which);
+
+	/** 0: a lying one gets up, 1..3: falls and gets up */
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastRise(uint8 Which);
 
 	UFUNCTION(NetMulticast, Unreliable)
 	void MulticastFlinch(FVector_NetQuantizeNormal InWay, uint8 Force, bool bHead, bool bWet);
@@ -323,11 +366,34 @@ protected:
 	double NextGrowl = 0.0;
 	double PoolAt = 0.0;
 	bool bPool = false;
+	bool bCarried = false;		// lies in a moving train
 	bool bOffRoad = false;
 	bool bLastHead = false;
 	bool bSplash = false;
 	float Way = 1.0f;
 	FVector LastPush = FVector::ZeroVector;
+
+	// movement: the direction is chosen some times a second, the step is made every frame
+	FVector Step = FVector::ZeroVector;
+	FVector Goal = FVector::ZeroVector;
+	FVector Face = FVector::ZeroVector;
+	bool bGoal = false;
+	bool bCurious = false;
+	bool bFlank = false;
+	UPROPERTY(Replicated)
+	bool bRisen = false;
+	bool bFine = false;
+	bool bCheap = false;
+	float HuntSpeed = 420.0f;
+	float StrollSpeed = 70.0f;
+	float Slot = 0.0f;
+	double NextStep = 0.0;
+	double NextGoal = 0.0;
+	double NextPath = 0.0;
+	double NextCare = 0.0;
+	double StuckAt = 0.0;
+	double SeenAt = 0.0;
+	double NextJump = 0.0;
 };
 
 /** A friend of the hero: follows, shoots and helps in his own way */
@@ -367,7 +433,6 @@ protected:
 
 	void Think();
 	void Shoot();
-	void UseSkill();
 	void SetDown(bool bNewDown);
 	void Suit();
 	virtual void EndPlay(const EEndPlayReason::Type Why) override;
@@ -424,6 +489,7 @@ protected:
 
 	bool bFaceOn = false;
 	bool bSuited = false;
+	double ApartAt = 0.0;		// since when the player is on another floor
 	bool bOffRoad = false;
 	int32 GunId = 2;
 	int32 Mag = 30;
@@ -432,7 +498,7 @@ protected:
 	double NextStep = 0.0;
 	double NextThink = 0.0;
 	double NextShot = 0.0;
-	double NextSkill = 0.0;
+	double HurtAt = -100.0;
 	double FlashOff = 0.0;
 };
 
@@ -489,7 +555,18 @@ public:
 
 	/** Flies through walls over the whole map, nobody can hurt him */
 	void SetFly(bool bOn);
+
+	/** The train has thrown him off the rails */
+	void ThrowOff(const FVector& To, float Speed);
+	UFUNCTION(Server, Reliable)
+	void ServerBump(float Force);
+
+	/** Under the lip: a short time of strength, then a short weakness */
+	void Naswai();
+	float GetHigh() const;
 	bool IsFlying() const { return bFly || Show.bFly; }
+	/** The map of the city: 0 put away, 1 streets around, 2 the whole city */
+	int32 Chart = 0;
 	float GetFlySpeed() const { return FlySpeed; }
 
 	/** Looks at the menu or reads: hands do nothing, the infected do not notice him */
@@ -521,9 +598,7 @@ public:
 	/** 0..1, where 1 is ready */
 	float GetAbilityReady(int32 Index) const;
 
-	void UseSlide();
 	void UseEcho();
-	void UseSlow();
 
 	/** Can the thing be taken at all? Says why not */
 	bool Wants(const ABKPickup* From);
@@ -601,8 +676,6 @@ protected:
 	UFUNCTION(Server, Reliable)
 	void ServerShove(FVector_NetQuantizeNormal Look);
 	UFUNCTION(Server, Reliable)
-	void ServerSlide();
-	UFUNCTION(Server, Reliable)
 	void ServerBomb(FVector_NetQuantize At, FVector_NetQuantize Velocity, bool bContact);
 	UFUNCTION(Server, Reliable)
 	void ServerPhone(FVector_NetQuantize At, FVector_NetQuantize Velocity);
@@ -656,7 +729,6 @@ protected:
 	void Ride(ABKMetro* To);
 	void Pace(float DeltaSeconds);
 	void Hands(float DeltaSeconds);
-	void Slide(double Now);
 	void Hold(int32 Slot);
 	void ShowHeld();
 	void Cycle(int32 Way);
@@ -683,6 +755,11 @@ protected:
 	UCameraComponent* Camera;
 
 	UPROPERTY(EditAnywhere, Category="Abilities")
+	double LowUntil = 0.0;
+	double NextWet = 0.0;
+	float Wet = 0.0f;
+	bool bIce = false;
+	double NextIce = 0.0;
 	float Cooldowns[3] = { 6.0f, 18.0f, 28.0f };
 
 	UPROPERTY(VisibleAnywhere, Category="Guns")
@@ -724,6 +801,7 @@ protected:
 	// ---- of the own machine
 	TWeakObjectPtr<ABKCar> Car;
 	int32 Seat = 0;
+	friend class ABKHUD;
 	TWeakObjectPtr<ABKMetro> Metro;
 
 	FSlot Guns[2];
@@ -742,6 +820,8 @@ protected:
 	double NextStep = 0.0;
 	double ShotAt = -10.0;
 	float SparkLeft = 0.0f;
+	double TailAt = 0.0;
+	FString TailOf;
 
 	bool bWantSprint = false;
 	bool bWantCrouch = false;
@@ -804,10 +884,10 @@ public:
 	TArray<FVector> Checkpoints;
 
 	UPROPERTY(EditAnywhere, Category="Campaign")
-	int32 MaxAlive = 20;
+	int32 MaxAlive = 46;
 
 	UPROPERTY(EditAnywhere, Category="Campaign")
-	int32 HordeSize = 14;
+	int32 HordeSize = 24;
 
 	UPROPERTY(EditAnywhere, Category="Campaign")
 	float FinaleSeconds = 120.0f;
@@ -819,6 +899,10 @@ public:
 	/** Everyone the infected may attack */
 	const TArray<TWeakObjectPtr<AActor>>& GetTargets() const { return Targets; }
 	const TArray<ABKInfected*>& GetInfected() const { return Infected; }
+
+	/** A far one of the crowd becomes a real one. False when there are enough of them */
+	bool Rise(const FVector& At, float Yaw, int32 Seed, bool bRun);
+	void FarKill() { ++Kills; }
 	const TArray<ABKFriend*>& GetFriends() const { return Friends; }
 
 	/** The hero of this computer */
@@ -828,10 +912,14 @@ public:
 	const TArray<ABKHero*>& GetHeroes() const { return Heroes; }
 	int32 GetHumans() const { return Heroes.Num(); }
 
+	/** Only on this computer */
+	void Whisper(const FString& Text, float Seconds = 5.0f);
+
 	/** Everybody who appears in the world tells about himself */
 	void Enlist(ABKInfected* It) { Infected.AddUnique(It); }
 	void Enlist(ABKFriend* It) { Friends.AddUnique(It); }
 	void Enlist(ABKHero* It) { Heroes.AddUnique(It); }
+	const TArray<class ABKCivil*>& GetCivils() const { return Civils; }
 	void Forget(AActor* It);
 
 	/** A player leaves: the friend goes on by himself */
@@ -958,6 +1046,11 @@ protected:
 	UPROPERTY()
 	TArray<ABKHero*> Heroes;
 
+	UPROPERTY()
+	TArray<ABKCivil*> Civils;
+	double NextCivil = 0.0;
+	void Citizens(double Now);
+
 	virtual void EndPlay(const EEndPlayReason::Type Why) override;
 	TArray<TWeakObjectPtr<AActor>> Targets;
 	TArray<TWeakObjectPtr<AActor>> Echoes;
@@ -993,6 +1086,19 @@ protected:
 
 	bool bOwnFont = false;
 	void DrawCompass(const ABKDirector* Director, float W, float S);
+	void DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, float H, float S);
+
+	struct FMark
+	{
+		FVector2D At;
+		FString Name;
+		bool bMetro = false;
+	};
+	TArray<FMark> Marks;
+
+	UPROPERTY(Transient)
+	UTexture2D* Chart = nullptr;
+
 
 	FSlateFontInfo FontOf(int32 Size, bool bBold) const;
 

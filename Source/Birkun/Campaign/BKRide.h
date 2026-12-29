@@ -215,6 +215,11 @@ public:
 	virtual void Use(ABKHero* Hero) override;
 	virtual float GetUseRange() const override { return bDown ? 420.0f : 260.0f; }
 	virtual FVector GetUsePoint() const override { return GetActorTransform().TransformPosition(UseAt); }
+	virtual void Tick(float DeltaSeconds) override;
+
+protected:
+
+	double OpenAt = 0.0;
 };
 
 /** The way down to the metro. The team rides to any other station */
@@ -240,6 +245,12 @@ public:
 	virtual bool UseHere(ABKHero* Hero) override;
 	virtual float GetUseRange() const override { return 420.0f; }
 	virtual FVector GetUsePoint() const override;
+
+	/** Place of a station on the plan of the lines, and its line. False when it is not there */
+	static bool OnPlan(const FString& Station, FVector2f& At, int32& OutLine);
+
+	/** Corners of a line on the plan */
+	static TArray<FVector2f> PlanOf(int32 InLine);
 
 	/** All stations in alphabetical order */
 	static TArray<ABKMetro*> All(const UObject* World);

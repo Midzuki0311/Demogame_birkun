@@ -126,15 +126,21 @@ void ABKDirector::ApplySettings()
 	}
 	static const int32 Main[4] = { 1, 2, 2, 3 };
 	static const int32 Rest[4] = { 1, 2, 3, 3 };
-	static const int32 Scale[4] = { 50, 59, 67, 80 };
+	// What costs memory rather than frame time stays high even on "low": sharp textures, far view, trees
+	static const int32 Far[4] = { 2, 3, 3, 3 };
+	static const int32 Scale[4] = { 56, 62, 70, 85 };
 	const int32 Q = FMath::Clamp(Save->Quality, 0, 3);
 	for (const TCHAR* Name : { TEXT("sg.GlobalIlluminationQuality"), TEXT("sg.ReflectionQuality"), TEXT("sg.ShadowQuality"), TEXT("sg.EffectsQuality") })
 	{
 		GEngine->Exec(GetWorld(), *FString::Printf(TEXT("%s %d"), Name, Main[Q]));
 	}
-	for (const TCHAR* Name : { TEXT("sg.TextureQuality"), TEXT("sg.PostProcessQuality"), TEXT("sg.AntiAliasingQuality"), TEXT("sg.ViewDistanceQuality"), TEXT("sg.FoliageQuality"), TEXT("sg.ShadingQuality") })
+	for (const TCHAR* Name : { TEXT("sg.PostProcessQuality"), TEXT("sg.AntiAliasingQuality"), TEXT("sg.ShadingQuality") })
 	{
 		GEngine->Exec(GetWorld(), *FString::Printf(TEXT("%s %d"), Name, Rest[Q]));
+	}
+	for (const TCHAR* Name : { TEXT("sg.TextureQuality"), TEXT("sg.ViewDistanceQuality"), TEXT("sg.FoliageQuality") })
+	{
+		GEngine->Exec(GetWorld(), *FString::Printf(TEXT("%s %d"), Name, Far[Q]));
 	}
 	GEngine->Exec(GetWorld(), *FString::Printf(TEXT("r.ScreenPercentage %d"), Scale[Q]));
 	// The NVIDIA plugin is optional: without it, or on another card, the engine keeps its own upscaler
@@ -235,9 +241,9 @@ void ABKDirector::Open(EBKScreen New)
 void ABKDirector::Boot()
 {
 	Save = UBKSave::Read();
-	if (Save->Nick.IsEmpty())
+	if (Save->Nick.IsEmpty() || Save->Nick == BKLan::CleanName(FPlatformProcess::UserName(false)))
 	{
-		Save->Nick = BKLan::CleanName(FPlatformProcess::UserName(false));
+		Save->Nick = TEXT("Player");
 	}
 	ApplySettings();
 	if (GetNetMode() == NM_Client)
@@ -358,9 +364,8 @@ void ABKDirector::Act(int32 Item)
 		case 0: Open(EBKScreen::None); Resume(); break;
 		case 1: Begin(false); break;
 		case 2: Open(EBKScreen::Net); break;
-		case 3: Open(EBKScreen::None); bTour = true; break;
-		case 4: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
-		case 5: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
+		case 3: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
+		case 4: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
 		default: UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false); break;
 		}
 		return;
@@ -370,8 +375,7 @@ void ABKDirector::Act(int32 Item)
 		switch (Item)
 		{
 		case 0: Open(EBKScreen::None); break;
-		case 1: Open(EBKScreen::None); if (Hero.IsValid()) { Hero->SetFly(!Hero->IsFlying()); } break;
-		case 2:
+		case 1:
 			Open(EBKScreen::None);
 			if (HasAuthority())
 			{
@@ -382,9 +386,9 @@ void ABKDirector::Act(int32 Item)
 				Hero->Tell(TEXT("Вернуть всех может только тот, кто создал игру"));
 			}
 			break;
-		case 3: Back = EBKScreen::Pause; Open(EBKScreen::Settings); break;
-		case 4: Back = EBKScreen::Pause; Open(EBKScreen::Help); break;
-		case 5: ToMenu(); break;
+		case 2: Back = EBKScreen::Pause; Open(EBKScreen::Settings); break;
+		case 3: Back = EBKScreen::Pause; Open(EBKScreen::Help); break;
+		case 4: ToMenu(); break;
 		default: UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false); break;
 		}
 	}
@@ -509,12 +513,12 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		DrawRect(Blood, 114 * S, 286 * S, 330 * S, 4 * S);
 		Text(BKStory::Word(TEXT("Подпись"), TEXT("Один день, который всё изменил")), 114 * S, 302 * S, 15, Dim, false, false);
 		const bool bSaved = Director->Save && Director->Save->Place > 1;
-		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Играть с друзьями"), TEXT("Осмотреть город (ноклип)"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 62, 25, bSaved ? -1 : 0);
+		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Играть с друзьями"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 62, 25, bSaved ? -1 : 0);
 		if (bSaved)
 		{
 			Text(FString::Printf(TEXT("Убежище %d.  Записи доктора: %d из %d"), Director->Save->Place - 1, Director->CountPages(), PageCount()), 122 * S, 386 * S, 12, Warm, false, false);
 		}
-		Text(TEXT("Версия 0.2.  План города: © OpenStreetMap contributors (ODbL).  Car Concept: © Darmstadt Graphics Group (CC BY 4.0)"), 114 * S, H - 60 * S, 11, Dim, false, false);
+		Text(TEXT("Версия 0.4.  План города: © OpenStreetMap contributors (ODbL).  Car Concept: © Darmstadt Graphics Group (CC BY 4.0).  Звуки: thanvannispen, creativeheroes, jwoo4life, ripple182 (CC BY 3.0)"), 114 * S, H - 60 * S, 11, Dim, false, false);
 		if (!BKLan::Trouble.IsEmpty())
 		{
 			Text(BKLan::Trouble, 122 * S, H - 120 * S, 16, FLinearColor(1.0f, 0.4f, 0.3f), false, false);
@@ -549,8 +553,7 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 	{
 		DrawRect(FLinearColor(0, 0, 0, 0.62f), 0, 0, W, H);
 		Text(Director->IsShared() ? TEXT("МЕНЮ (игра идёт)") : TEXT("ПАУЗА"), 110 * S, 170 * S, 46, Paper);
-		const bool bFly = Director->GetHero() && Director->GetHero()->IsFlying();
-		const int32 Done = Menu(Director, { TEXT("Продолжить"), bFly ? TEXT("Выключить ноклип") : TEXT("Включить ноклип (осмотр карты)"), TEXT("С последнего убежища"), TEXT("Настройки"), TEXT("Управление"), TEXT("В главное меню"), TEXT("Выход из игры") }, 122 * S, 320 * S, 66, 25, -1);
+		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("С последнего убежища"), TEXT("Настройки"), TEXT("Управление"), TEXT("В главное меню"), TEXT("Выход из игры") }, 122 * S, 320 * S, 66, 25, -1);
 		if (bBackKey && bOld)
 		{
 			Director->Open(EBKScreen::None);
@@ -613,10 +616,8 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 			{ TEXT("R, V, G"), TEXT("перезарядить, толкнуть, выбросить оружие") },
 			{ TEXT("1 2 3 4, Q, колесо"), TEXT("выбрать оружие, гранату, аптечку") },
 			{ TEXT("E"), TEXT("взять, сесть в машину, войти в метро, прочитать записку") },
-			{ TEXT("T"), TEXT("фонарь") },
-			{ TEXT("Z, X, C"), TEXT("рывок, бросить телефон-приманку, адреналин") },
-			{ TEXT("N"), TEXT("ноклип: летать сквозь стены по всей карте") },
-			{ TEXT("В ноклипе: Tab, колесо, Shift"), TEXT("следующее место, скорость, быстрее") },
+			{ TEXT("T, M"), TEXT("фонарь, карта города") },
+			{ TEXT("X"), TEXT("бросить телефон: шум отвлекает заражённых") },
 			{ TEXT("Esc или P"), TEXT("пауза") }
 		};
 		float Y = 260 * S;

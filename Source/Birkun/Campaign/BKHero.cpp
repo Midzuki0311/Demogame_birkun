@@ -1,5 +1,6 @@
 ﻿// Bir kun: Mirfayz. Movement, guns in the hands, abilities, cars and metro
 
+#include "BKField.h"
 #include "BKCampaign.h"
 
 #include "BKNet.h"
@@ -10,6 +11,8 @@
 #include "BKAnim.h"
 #include "BKPeople.h"
 #include "BKGuns.h"
+#include "BKLife.h"
+#include "Engine/DamageEvents.h"
 #include "BKRide.h"
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraComponent.h"
@@ -74,6 +77,8 @@ ABKHero::ABKHero(const FObjectInitializer& Init)
 	SetNetUpdateFrequency(40.0f);
 	bAlwaysRelevant = true;
 	bUseControllerRotationYaw = true;
+	GetCharacterMovement()->bStayBasedInAir = true;		// a jump inside a moving train ends in the same train
+	GetCharacterMovement()->StayBasedInAirHeight = 260.0f;
 	Tags.Add(FName("Player"));
 
 	static ConstructorHelpers::FObjectFinder<USkeletalMesh> Manny(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
@@ -83,6 +88,7 @@ ABKHero::ABKHero(const FObjectInitializer& Init)
 	GetMesh()->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::WorldSpaceRepresentation;
 	GetMesh()->SetSkeletalMeshAsset(Manny.Object);
 	GetMesh()->SetAnimInstanceClass(UBKAnim::StaticClass());
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
 	// the eyes do not depend on the animation, the arms hang on the eyes
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Eyes"));
@@ -149,9 +155,9 @@ ABKHero::ABKHero(const FObjectInitializer& Init)
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->NavAgentProps.bCanCrouch = true;
 	Move->SetCrouchedHalfHeight(62.0f);
-	Move->MaxAcceleration = 1700.0f;
-	Move->BrakingDecelerationWalking = 1500.0f;
-	Move->GroundFriction = 6.5f;
+	Move->MaxAcceleration = 2100.0f;
+	Move->BrakingDecelerationWalking = 1900.0f;
+	Move->GroundFriction = 7.5f;
 	Move->JumpZVelocity = 440.0f;
 	Move->AirControl = 0.28f;
 	Move->MaxStepHeight = 45.0f;
@@ -192,6 +198,14 @@ void ABKHero::BeginPlay()
 	Guns[1] = FSlot{ static_cast<int32>(EBKItem::Pistol), 15, -1 };
 	Grenades = 1;
 	Medkits = 1;
+	// the crowd walks over the street canals, a hero steps down into the water
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (It->ActorHasTag(TEXT("BKAriq")))
+		{
+			GetCapsuleComponent()->IgnoreActorWhenMoving(*It, true);
+		}
+	}
 	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
 		Director->Enlist(this);
@@ -240,9 +254,10 @@ FString ABKHero::GetNick() const
 {
 	const APlayerState* State = GetPlayerState();
 	const FString Name = State ? State->GetPlayerName() : FString();
-	const FString Own = BKStory::Word(FString::Printf(TEXT("Герой %d"), FMath::Max(0, Person)), TEXT("Игрок"));
+	const FString Own = BKStory::Word(FString::Printf(TEXT("Герой %d"), FMath::Max(0, Person)), FString::Printf(TEXT("Player %d"), FMath::Max(0, Person) + 1));
 	const ABKDirector* Director = ABKDirector::Get(this);
-	return Director && Director->GetHumans() > 1 && !Name.IsEmpty() ? Name : Own;
+	// a name that the player has typed himself is stronger
+	return Director && Director->GetHumans() > 1 && !Name.IsEmpty() && !Name.StartsWith(TEXT("Player")) ? Name : Own;
 }
 
 FLinearColor ABKHero::GetColor() const
@@ -424,6 +439,13 @@ bool ABKHero::Wants(const ABKPickup* From)
 			Tell(TEXT("Сначала найдите большое оружие"));
 		}
 		return false;	// the box never ends
+	case EBKItem::Naswai:
+		if (bSlow)
+		{
+			Tell(TEXT("Пока хватит: прошлый ещё держит"));
+			return false;
+		}
+		return true;
 	case EBKItem::Grenade:
 		if (Grenades >= 3)
 		{
@@ -455,6 +477,11 @@ bool ABKHero::Wants(const ABKPickup* From)
 /** The host has given the thing to this player */
 void ABKHero::ClientGot_Implementation(EBKItem Item, int32 InMag, int32 InReserve)
 {
+	if (Item == EBKItem::Naswai)
+	{
+		Naswai();
+		return;
+	}
 	if (Item == EBKItem::Grenade || Item == EBKItem::Medkit)
 	{
 		int32& Count = Item == EBKItem::Grenade ? Grenades : Medkits;
@@ -558,7 +585,7 @@ void ABKHero::MulticastAct_Implementation(uint8 What)
 	}
 	if (What < 2)
 	{
-		Body->Play(What ? TEXT("Pistol/MM_Pistol_Reload") : TEXT("Rifle/MM_Rifle_Reload"), 1.0f);
+		Body->Load(What ? 1.5f : 2.2f);
 		if (!IsLocallyControlled())
 		{
 			BKAsset::Play(this, What ? TEXT("ReloadPistol") : TEXT("Reload"), GetActorLocation(), 0.4f, 1.0f, 1500.0f);
@@ -633,7 +660,7 @@ void ABKHero::Fire(const FBKGun& Gun)
 			FBKBullet& New = Bullets.AddDefaulted_GetRef();
 			New.At = Eye;
 			New.Speed = Way * Gun.Speed();
-			New.Power = Gun.Damage;
+			New.Power = Gun.Damage * (bSlow ? 1.2f : 1.0f);
 			New.Left = Gun.Pierce;
 			New.Gun = static_cast<uint8>(Guns[Held].Id);
 			if (i < 3)
@@ -658,7 +685,10 @@ void ABKHero::Fire(const FBKGun& Gun)
 	RecoilTurn += FVector(75.0f + Gun.Kick * 55.0f, FMath::FRandRange(-40.0f, 40.0f), FMath::FRandRange(-55.0f, 55.0f));
 
 	const FString Sound = FString(TEXT("Shot")) + Gun.Sound;
-	BKAsset::Play2D(this, *Sound, 0.85f, FMath::FRandRange(0.96f, 1.05f));
+	BKAsset::Play2D(this, *Sound, 1.0f, FMath::FRandRange(0.97f, 1.03f));
+	// the street answers when the burst is over
+	TailAt = GetWorld()->GetTimeSeconds() + (Gun.bAuto ? Gun.Rate * 1.45 : 0.03);
+	TailOf = Gun.Sound;
 	SparkLeft = 0.045f;
 	Spark->SetRelativeRotation(FQuat(FVector(1, 0, 0), HALF_PI) * FQuat(FVector(0, 0, 1), FMath::FRandRange(0.0f, 6.28f)));
 	Spark->SetRelativeScale3D(FVector(FMath::FRandRange(0.24f, 0.36f) * (Gun.Pellets > 1 ? 1.4f : Gun.IsPistol() ? 0.75f : 1.0f)));
@@ -734,7 +764,7 @@ void ABKHero::MulticastShot_Implementation(uint8 GunId, FVector_NetQuantize To)
 			}
 		}
 	}
-	BKAsset::Play(this, *(FString(TEXT("Shot")) + Gun.Sound), Muzzle, 0.5f, FMath::FRandRange(0.95f, 1.05f), 9000.0f);
+	BKAsset::Play(this, *(FString(TEXT("Far")) + Gun.Sound), Muzzle, 0.9f, FMath::FRandRange(0.95f, 1.05f), 14000.0f);
 }
 
 void ABKHero::ServerBomb_Implementation(FVector_NetQuantize At, FVector_NetQuantize Velocity, bool bContact)
@@ -845,7 +875,7 @@ bool ABKHero::FlyBullet(FBKBullet& Bullet, float DeltaSeconds, TArray<FBKHit>& H
 				}
 				const FVector Middle = It->GetActorLocation();
 				const float Scale = It->GetActorScale3D().X;
-				if (FMath::PointDistToSegment(Middle, Bullet.At, Stop) > 135.0f * Scale)
+				if (FMath::PointDistToSegment(Middle, Bullet.At, Stop) > 195.0f * Scale)
 				{
 					continue;
 				}
@@ -874,6 +904,35 @@ bool ABKHero::FlyBullet(FBKBullet& Bullet, float DeltaSeconds, TArray<FBKHit>& H
 						BodyPoint = Point;
 					}
 				}
+			}
+		}
+
+		// the far crowd has no bones, only its height and width
+		if (ABKField* Field = Body ? nullptr : ABKField::Get(this))
+		{
+			bool bSkull = false;
+			int32 Who = INDEX_NONE;
+			const float Hit = Field->Shot(Bullet.At, Bullet.At + Way * FMath::Min(BodyAt, Length), bSkull, Who);
+			if (Hit >= 0.0f)
+			{
+				const FVector Point = Bullet.At + Way * Hit;
+				Field->Kill(Who, Way);
+				HitMark = 0.22f;
+				bHitHead = bSkull;
+				bHitKill = true;
+				if (Fx)
+				{
+					Fx->Impact(Point, -Way, true);
+				}
+				Bullet.Power *= 0.62f;
+				if (--Bullet.Left <= 0)
+				{
+					return false;
+				}
+				Rest = To - Point;
+				Bullet.Gone += Hit;
+				Bullet.At = Point;
+				continue;
 			}
 		}
 
@@ -1247,22 +1306,34 @@ void ABKHero::MetroKeys(const APlayerController* PC)
 		return;
 	}
 	const int32 Was = Choice;
-	if (PC->WasInputKeyJustPressed(EKeys::Down) || PC->WasInputKeyJustPressed(EKeys::S) || PC->WasInputKeyJustPressed(EKeys::MouseScrollDown))
+	// the nearest station on the plan in the direction of the key
+	FVector2f Go = FVector2f::ZeroVector;
+	if (PC->WasInputKeyJustPressed(EKeys::Down) || PC->WasInputKeyJustPressed(EKeys::S)) { Go.Y = -1.0f; }
+	if (PC->WasInputKeyJustPressed(EKeys::Up) || PC->WasInputKeyJustPressed(EKeys::W)) { Go.Y = 1.0f; }
+	if (PC->WasInputKeyJustPressed(EKeys::Right) || PC->WasInputKeyJustPressed(EKeys::D)) { Go.X = 1.0f; }
+	if (PC->WasInputKeyJustPressed(EKeys::Left) || PC->WasInputKeyJustPressed(EKeys::A)) { Go.X = -1.0f; }
+	FVector2f Here;
+	int32 Line = 0;
+	if (!Go.IsZero() && Stations.IsValidIndex(Choice) && IsValid(Stations[Choice]) && ABKMetro::OnPlan(Stations[Choice]->Station, Here, Line))
 	{
-		++Choice;
+		float Least = 1.0e6f;
+		for (int32 i = 0; i < Count; ++i)
+		{
+			FVector2f At;
+			if (i == Was || !IsValid(Stations[i]) || !ABKMetro::OnPlan(Stations[i]->Station, At, Line))
+			{
+				continue;
+			}
+			const FVector2f Way = At - Here;
+			const float Along = FVector2f::DotProduct(Way, Go), Aside = FMath::Abs(Way.X * Go.Y - Way.Y * Go.X);
+			if (Along > 0.15f && Aside < Along * 2.6f && Along + Aside * 1.7f < Least)
+			{
+				Least = Along + Aside * 1.7f;
+				Choice = i;
+			}
+		}
 	}
-	if (PC->WasInputKeyJustPressed(EKeys::Up) || PC->WasInputKeyJustPressed(EKeys::W) || PC->WasInputKeyJustPressed(EKeys::MouseScrollUp))
-	{
-		--Choice;
-	}
-	if (PC->WasInputKeyJustPressed(EKeys::PageDown) || PC->WasInputKeyJustPressed(EKeys::D))
-	{
-		Choice += 9;
-	}
-	if (PC->WasInputKeyJustPressed(EKeys::PageUp) || PC->WasInputKeyJustPressed(EKeys::A))
-	{
-		Choice -= 9;
-	}
+	Choice += (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown) ? 1 : 0) - (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp) ? 1 : 0);
 	Choice = (Choice % Count + Count) % Count;
 	if (Choice != Was)
 	{
@@ -1300,6 +1371,10 @@ void ABKHero::TurnHead(APlayerController* PC)
 
 void ABKHero::SetFly(bool bOn)
 {
+	if (bOn && !BKOwner::MayFly())
+	{
+		return;
+	}
 	if (bOn == bFly || !IsUp() || Metro.IsValid() || Car.IsValid())
 	{
 		return;
@@ -1314,7 +1389,7 @@ void ABKHero::SetFly(bool bOn)
 		GetCharacterMovement()->DisableMovement();
 		SetActorLocation(GetActorLocation() + FVector(0, 0, 60), false, nullptr, ETeleportType::TeleportPhysics);
 		GetFirstPersonMesh()->SetVisibility(false, true);
-		Tell(TEXT("Ноклип включён. N: выйти, Tab: следующее место, колесо: скорость"));
+		Tell(TEXT("Полёт включён. K: выйти, Tab: следующее место, колесо: скорость"));
 	}
 	else
 	{
@@ -1339,7 +1414,7 @@ void ABKHero::SetFly(bool bOn)
 		SparkLight->SetVisibility(false);
 		Torch->SetVisibility(false);
 		ShowHeld();
-		Tell(TEXT("Ноклип выключен"));
+		Tell(TEXT("Полёт выключен"));
 	}
 }
 
@@ -1649,7 +1724,17 @@ void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 			else if (Stamina > 0.05f && CanJump())
 			{
 				Stamina = FMath::Max(0.0f, Stamina - 0.07f);
-				Jump();
+				const FVector Foot = GetActorLocation() - FVector(0, 0, 96);
+				if (Foot.Z < -55.0 && Foot.Z > -420.0 && BKGround::At(Foot.X, Foot.Y) == BKGround::Water)
+				{
+					// out of a canal: a strong push up the wall and over the rail
+					const FVector Way = (Flat.GetUnitAxis(EAxis::X) * Forward + Flat.GetUnitAxis(EAxis::Y) * Aside).GetSafeNormal();
+					LaunchCharacter(Way * 330.0 + FVector(0, 0, FMath::Sqrt(1960.0 * GetCharacterMovement()->GravityScale * (150.0 - Foot.Z))), true, true);
+				}
+				else
+				{
+					Jump();
+				}
 			}
 		}
 		else if (PC->WasInputKeyJustReleased(EKeys::SpaceBar))
@@ -1707,9 +1792,7 @@ void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 		Near.Reset();
 		return;
 	}
-	if (PC->WasInputKeyJustPressed(EKeys::Z) && GetAbilityReady(0) >= 1.0f) { UseSlide(); }
 	if (PC->WasInputKeyJustPressed(EKeys::X) && GetAbilityReady(1) >= 1.0f) { UseEcho(); }
-	if (PC->WasInputKeyJustPressed(EKeys::C) && GetAbilityReady(2) >= 1.0f) { UseSlow(); }
 
 	// what is in front of the hands
 	const double Now = RealTime();
@@ -1759,9 +1842,10 @@ void ABKHero::Tick(float DeltaSeconds)
 	{
 		Wounded(DT);
 	}
-	if (HasAuthority() && SlideHitUntil > Now)
+	if (TailAt > 0.0 && Now >= TailAt)
 	{
-		Slide(Now);
+		TailAt = 0.0;
+		BKAsset::Play2D(this, *(FString(TEXT("Tail")) + TailOf), 0.8f, FMath::FRandRange(0.96f, 1.04f));
 	}
 	if (SparkLeft > 0.0f)
 	{
@@ -1817,7 +1901,11 @@ void ABKHero::Tick(float DeltaSeconds)
 	if (PC && !bBusy && !IsDead())
 	{
 		TurnHead(PC);
-		if (PC->WasInputKeyJustPressed(EKeys::N))
+		if (PC->WasInputKeyJustPressed(EKeys::M))
+		{
+			Chart = (Chart + 1) % 3;
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::K) || PC->WasInputKeyJustPressed(EKeys::N))
 		{
 			SetFly(!bFly);
 		}
@@ -1878,8 +1966,7 @@ void ABKHero::Others(float DT)
 		{
 			Body->Rig = EBKRig::Person;
 		}
-		Body->Stance = !bGun ? 0 : FBKGun::Get(Show.Item).IsPistol() ? 2 : 1;
-		Body->Guard = bGun ? FBKGun::Get(Show.Item).Guard : FVector::ZeroVector;
+		FBKGun::Fit(Body, bGun ? &FBKGun::Get(Show.Item) : nullptr);
 		Body->bAim = Show.bAim || Now < ShotAt + 0.8;
 		Body->AimPitch = FRotator::NormalizeAxis(Aim.Pitch);
 		Body->bCrouch = bIsCrouched;
@@ -1898,13 +1985,19 @@ void ABKHero::Pace(float DT)
 	const float Speed = static_cast<float>(GetVelocity().Size2D());
 	const bool bSprint = IsUp() && bWantSprint && !bWantAim && !bIsCrouched && WishForward > 0.5f && Stamina > (bSprinting ? 0.0f : 0.15f) && Doing != EDo::Reload && Doing != EDo::Heal;
 	bSprinting = bSprint;
-	Stamina = FMath::Clamp(Stamina + (bSprint && Speed > 300.0f ? -DT / 11.0f : DT / (Speed < 20.0f ? 4.0f : 7.0f)), 0.0f, 1.0f);
+	Stamina = bSlow ? 1.0f : FMath::Clamp(Stamina + (bSprint && Speed > 300.0f ? -DT / 11.0f : DT / (Speed < 20.0f ? 4.0f : 7.0f)), 0.0f, 1.0f);
 	AimAlpha = FMath::FInterpTo(AimAlpha, bWantAim && GetGun() && Doing == EDo::Nothing && !bSprint ? 1.0f : 0.0f, DT, GetGun() && GetGun()->Zoom < 40.0f ? 9.0f : 12.0f);
 	SprintAlpha = FMath::FInterpTo(SprintAlpha, bSprint && Speed > 380.0f && Doing == EDo::Nothing ? 1.0f : 0.0f, DT, 9.0f);
 
 	const float Heavy = GetGun() && !GetGun()->IsPistol() ? 1.0f : 1.06f;
 	const float Weak = GetHPPercent() < 0.25f ? 0.82f : 1.0f;
-	float Goal = bSprint ? 640.0f : 430.0f;
+	const double Real = RealTime();
+	float Goal = bSprint ? 620.0f : 400.0f;
+	if (Real < LowUntil)
+	{
+		Goal *= 0.88f;		// it lets go
+	}
+	Goal *= FMath::Lerp(1.0f, 0.68f, Wet);
 	if (WishForward < -0.5f)
 	{
 		Goal = 330.0f;
@@ -1922,6 +2015,20 @@ void ABKHero::Pace(float DT)
 	EyeHeight = FMath::FInterpTo(EyeHeight, IsDown() ? 48.0f : bIsCrouched ? 106.0f : 160.0f, DT, IsDown() ? 5.0f : 11.0f);
 	GetFirstPersonCameraComponent()->SetRelativeLocation(FVector(0.0f, 0.0f, EyeHeight - Half));
 
+	// a rink: no grip, one glides on
+	if (GetWorld()->GetTimeSeconds() > NextIce)
+	{
+		NextIce = GetWorld()->GetTimeSeconds() + 0.12;
+		const bool bWas = bIce;
+		bIce = ABKFx::Ice(GetWorld(), GetActorLocation(), Half + 30.0f, this);
+		if (bIce != bWas && !bSliding)
+		{
+			Move->GroundFriction = bIce ? 0.9f : 7.5f;
+			Move->BrakingDecelerationWalking = bIce ? 170.0f : 1900.0f;
+			Move->MaxAcceleration = bIce ? 620.0f : 2100.0f;
+		}
+	}
+
 	// steps
 	const bool bGround = Move->IsMovingOnGround();
 	if (bGround && Speed > 40.0f && !bSliding)
@@ -1931,6 +2038,26 @@ void ABKHero::Pace(float DT)
 		Walked += Speed * DT / Stride;
 		if (FMath::FloorToInt32(Was) != FMath::FloorToInt32(Walked))
 		{
+			FVector Pond;
+			if (ABKFx::Water(GetWorld(), GetActorLocation() + FVector(0, 0, 30), 150.0f, Pond, this))
+			{
+				const float Deep = static_cast<float>(Pond.Z - (GetActorLocation().Z - Half));
+				Wet = FMath::Clamp(Deep / 45.0f, 0.0f, 1.0f);
+				if (ABKFx* Fx = ABKFx::Get(this))
+				{
+					Fx->Drip(Pond + GetVelocity().GetSafeNormal2D() * 28.0f, FMath::GetMappedRangeValueClamped(FVector2f(150.0f, 620.0f), FVector2f(0.3f, 0.75f), Speed), false);
+				}
+				BKAsset::Play2D(this, TEXT("WaterStep"), 0.45f, FMath::FRandRange(0.9f, 1.12f));
+			}
+			else
+			{
+				Wet = 0.0f;
+			}
+			if (bIce)
+			{
+				BKAsset::Play2D(this, TEXT("Skate"), 0.35f, FMath::FRandRange(0.9f, 1.15f));
+			}
+			else
 			BKAsset::Play2D(this, FMath::RandBool() ? TEXT("StepA") : TEXT("StepB"), bIsCrouched ? 0.09f : FMath::GetMappedRangeValueClamped(FVector2f(200.0f, 640.0f), FVector2f(0.16f, 0.42f), Speed), FMath::FRandRange(0.9f, 1.1f));
 		}
 		BobAlpha = FMath::FInterpTo(BobAlpha, FMath::GetMappedRangeValueClamped(FVector2f(80.0f, 640.0f), FVector2f(0.25f, 1.0f), Speed), DT, 7.0f);
@@ -1955,8 +2082,7 @@ void ABKHero::Pace(float DT)
 	if (Body && !Car.IsValid())
 	{
 		Body->Rig = EBKRig::Person;
-		Body->Stance = GetGun() ? (GetGun()->IsPistol() ? 2 : 1) : 0;
-		Body->Guard = GetGun() ? GetGun()->Guard : FVector::ZeroVector;
+		FBKGun::Fit(Body, GetGun());
 		Body->bAim = bWantAim || GetWorld()->GetTimeSeconds() < NextShot + 0.8;
 		Body->AimPitch = FRotator::NormalizeAxis(GetControlRotation().Pitch);
 		Body->bCrouch = bIsCrouched;
@@ -1998,7 +2124,8 @@ void ABKHero::Hands(float DT)
 		const FQuat Level(FVector(1, 0, 0), FMath::DegreesToRadians(-Slope));
 		const FVector Rear = Level.RotateVector(Gun->RearSight);
 		const FVector Aim(((bPistol ? 47.0f : Gun->Zoom < 40.0f ? 17.0f : Gun->Guard.Y < 16.0f ? 40.0f : FMath::Max(26.0f, static_cast<float>(Rear.Y) + 13.0f)) - Rear.Y), 0.0f, -Rear.Z);
-		At.Z -= bPistol ? 0.0f : (Gun->Muzzle.Z - 2.2f) * 0.75f;	// a barrel high above the grip
+		At.Z += Gun->Model[0] == TEXT('/') ? 3.2f : 0.0f;
+		At.Z -= bPistol ? 0.0f : FMath::Max(0.0f, static_cast<float>(Gun->Muzzle.Z) - 2.2f) * 0.6f;	// a barrel high above the grip
 		At = FMath::Lerp(At, Aim, AimAlpha);
 		Pitch = FMath::Lerp(Pitch, -Slope, AimAlpha);
 		Yaw = FMath::Lerp(Yaw, 0.0f, AimAlpha);
@@ -2008,9 +2135,9 @@ void ABKHero::Hands(float DT)
 	const float Calm = FMath::Lerp(1.0f, 0.13f, AimAlpha);
 	const float Step = Walked * PI;
 	const float Hard = BobAlpha * Calm;
-	At += FVector(0.0f, FMath::Sin(Step) * 1.5f, -FMath::Abs(FMath::Cos(Step)) * 1.5f + 0.6f) * Hard;
-	Roll += FMath::Sin(Step) * 1.8f * Hard;
-	Pitch += FMath::Cos(Step * 2.0f) * 0.8f * Hard;
+	At += FVector(0.0f, FMath::Sin(Step) * 1.1f, FMath::Sin(Step * 2.0f + 0.6f) * 0.55f) * Hard;
+	Roll += FMath::Sin(Step) * 1.3f * Hard;
+	Pitch += FMath::Sin(Step * 2.0f) * 0.5f * Hard;
 	At += FVector(0.0f, FMath::PerlinNoise1D(Clock * 0.5f), FMath::Sin(Clock * 1.6f) * 0.4f) * 0.55f * Calm;
 	At += FVector(0.0f, -Sway.X * 0.010f, -Sway.Y * 0.008f) * Calm;
 	Yaw -= static_cast<float>(Sway.X) * 0.016f * Calm;
@@ -2021,11 +2148,14 @@ void ABKHero::Hands(float DT)
 	// running with the gun across the chest
 	if (SprintAlpha > 0.001f)
 	{
-		At = FMath::Lerp(At, At + (bPistol || bThing ? FVector(-8, 2, -9) : FVector(-3, -5, -7)), SprintAlpha);
-		Pitch = FMath::Lerp(Pitch, bPistol || bThing ? 34.0f : -14.0f, SprintAlpha);
-		Yaw = FMath::Lerp(Yaw, bPistol || bThing ? 0.0f : -44.0f, SprintAlpha);
-		Roll = FMath::Lerp(Roll, bPistol ? 0.0f : 16.0f, SprintAlpha);
-		At += FVector(0.0f, FMath::Sin(Step) * 2.4f, -FMath::Abs(FMath::Cos(Step)) * 2.4f) * SprintAlpha;
+		At = FMath::Lerp(At, At + (bPistol || bThing ? FVector(-9, 1, -8) : FVector(-5, -4, -8)), SprintAlpha);
+		Pitch = FMath::Lerp(Pitch, bPistol || bThing ? 28.0f : -9.0f, SprintAlpha);
+		Yaw = FMath::Lerp(Yaw, bPistol || bThing ? -6.0f : -34.0f, SprintAlpha);
+		Roll = FMath::Lerp(Roll, bPistol ? 0.0f : 12.0f, SprintAlpha);
+		// a lying eight, like the shoulders of a runner
+		At += FVector(FMath::Sin(Step * 2.0f) * 0.6f, FMath::Sin(Step) * 2.0f, FMath::Sin(Step * 2.0f + 0.6f) * 1.1f) * SprintAlpha;
+		Roll += FMath::Sin(Step) * 2.6f * SprintAlpha;
+		Yaw += FMath::Sin(Step) * 2.2f * SprintAlpha;
 	}
 	if (bIsCrouched && !bThing)
 	{
@@ -2057,7 +2187,8 @@ void ABKHero::Hands(float DT)
 			At.Z += -1.6f * Bump(T, 0.16f, 0.22f, 0.30f) + 1.8f * Bump(T, 0.56f, 0.61f, 0.70f);
 			const FVector Mag = Gun ? Gun->Magazine : FVector::ZeroVector;
 			const FVector Away = Mag + FVector(9.0f, -14.0f, -30.0f);
-			if (T < 0.16f) { Guard = FMath::Lerp(Guard, Mag, Part(T, 0.0f, 0.16f)); }
+			if (Gun && Gun->Shells()) { Guard = UBKAnim::Feed(T, Guard, Mag); }
+			else if (T < 0.16f) { Guard = FMath::Lerp(Guard, Mag, Part(T, 0.0f, 0.16f)); }
 			else if (T < 0.36f) { Guard = FMath::Lerp(Mag, Away, Part(T, 0.18f, 0.36f)); }
 			else if (T < 0.60f) { Guard = FMath::Lerp(Away, Mag, Part(T, 0.40f, 0.60f)); }
 			else { Guard = FMath::Lerp(Mag, Guard, Part(T, 0.70f, 0.92f)); }
@@ -2172,8 +2303,8 @@ void ABKHero::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 	const float Step = Walked * PI;
 	const FRotationMatrix Axes(OutResult.Rotation);
 	const float Calm = FMath::Lerp(1.0f, 0.25f, AimAlpha);
-	OutResult.Location += Axes.GetScaledAxis(EAxis::Y) * FMath::Sin(Step) * 1.5f * BobAlpha * Calm;
-	OutResult.Location.Z += (-FMath::Abs(FMath::Cos(Step)) * 2.6f + 1.2f) * BobAlpha * Calm + Dip * 0.5f;
+	OutResult.Location += Axes.GetScaledAxis(EAxis::Y) * FMath::Sin(Step) * 1.2f * BobAlpha * Calm;
+	OutResult.Location.Z += FMath::Sin(Step * 2.0f) * 1.15f * BobAlpha * Calm + Dip * 0.5f;
 	const float Aside = static_cast<float>(FVector::DotProduct(GetVelocity(), Axes.GetScaledAxis(EAxis::Y)));
 	LeanView = FMath::FInterpTo(LeanView, FMath::Clamp(Aside * 0.0032f, -1.7f, 1.7f), DT, 7.0f);
 	OutResult.Rotation.Roll += LeanView + FMath::Sin(Step) * 0.35f * BobAlpha * Calm;
@@ -2188,54 +2319,6 @@ void ABKHero::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 }
 
 // ---------------------------------------------------------------- Abilities
-
-/** On the host: while sliding, throws aside everyone in the way */
-void ABKHero::Slide(double Now)
-{
-	ABKDirector* Director = ABKDirector::Get(this);
-	if (!Director)
-	{
-		return;
-	}
-	const TArray<ABKInfected*> Copy = Director->GetInfected();
-	for (ABKInfected* It : Copy)
-	{
-		if (IsValid(It) && !It->IsDead() && !SlideHits.Contains(It) && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < 210.0f)
-		{
-			SlideHits.Add(It);
-			It->Knock((It->GetActorLocation() - GetActorLocation()).GetSafeNormal2D() * 800.0f + FVector(0, 0, 350), 1.8f, 35.0f, this);
-		}
-	}
-}
-
-void ABKHero::ServerSlide_Implementation()
-{
-	SlideHits.Reset();
-	SlideHitUntil = RealTime() + 0.6;
-}
-
-void ABKHero::UseSlide()
-{
-	const double Now = RealTime();
-	ReadyAt[0] = Now + Cooldowns[0];
-	SlideUntil = Now + 0.55;
-	ServerSlide();
-	if (!bSliding)
-	{
-		bSliding = true;
-		SavedFriction = GetCharacterMovement()->GroundFriction;
-		SavedBraking = GetCharacterMovement()->BrakingDecelerationWalking;
-		GetCharacterMovement()->GroundFriction = 0.6f;
-		GetCharacterMovement()->BrakingDecelerationWalking = 200.0f;
-	}
-	FVector Direction = GetVelocity().GetSafeNormal2D();
-	if (Direction.IsNearlyZero())
-	{
-		Direction = GetActorForwardVector();
-	}
-	LaunchCharacter(Direction * 1900.0f + FVector(0, 0, 60.0f), true, true);
-	BKAsset::Play2D(this, TEXT("Swing"), 0.8f, 0.7f);
-}
 
 void ABKHero::UseEcho()
 {
@@ -2259,28 +2342,44 @@ void ABKHero::ServerPhone_Implementation(FVector_NetQuantize At, FVector_NetQuan
 	}
 }
 
-void ABKHero::UseSlow()
+void ABKHero::Naswai()
 {
 	const double Now = RealTime();
-	ReadyAt[2] = Now + Cooldowns[2];
-	SlowUntil = Now + 4.5;
+	SlowUntil = Now + 24.0;
+	LowUntil = 0.0;
 	bSlow = true;
-	// alone the whole world slows down, with friends only the own hands and legs get faster
-	bSlowWorld = GetNetMode() == NM_Standalone;
-	if (bSlowWorld)
-	{
-		UGameplayStatics::SetGlobalTimeDilation(this, 0.3f);
-		CustomTimeDilation = 2.2f;
-	}
-	else
-	{
-		SlowUntil = Now + 8.0;
-	}
+	bSlowWorld = false;
+	BKAsset::Play2D(this, TEXT("Equip"), 0.5f, 1.35f);
+	Tell(TEXT("Насвай под губой: сил больше, дыхание не сбивается"));
+}
+
+float ABKHero::GetHigh() const
+{
+	return bSlow ? FMath::Clamp(static_cast<float>((SlowUntil - RealTime()) / 24.0), 0.0f, 1.0f) : 0.0f;
+}
+
+void ABKHero::ThrowOff(const FVector& To, float Speed)
+{
+	GetCharacterMovement()->StopMovementImmediately();
+	Shake(7.0f);
+	Tell(TEXT("Поезд! С путей надо уходить"));
+	ServerBump(FMath::GetMappedRangeValueClamped(FVector2f(200.0f, 1900.0f), FVector2f(4.0f, 38.0f), Speed));
+}
+
+void ABKHero::ServerBump_Implementation(float Force)
+{
+	TakeDamage(FMath::Clamp(Force, 0.0f, 60.0f), FDamageEvent(), nullptr, nullptr);
 }
 
 void ABKHero::EndSlow()
 {
 	bSlow = false;
+	if (!bSlowWorld && IsUp())
+	{
+		LowUntil = RealTime() + 9.0;
+		Stamina = FMath::Min(Stamina, 0.35f);
+		Tell(TEXT("Отпустило. Ноги ватные"));
+	}
 	if (bSlowWorld)
 	{
 		CustomTimeDilation = 1.0f;

@@ -1,7 +1,10 @@
 ﻿// Bir kun: runs the campaign. The host thinks for everybody, the others only see the result
 
 #include "BKBreak.h"
+#include "BKLife.h"
+#include "BKRail.h"
 #include "BKCampaign.h"
+#include "BKField.h"
 
 #include "BKNet.h"
 #include "BKRide.h"
@@ -83,7 +86,8 @@ ABKDirector* ABKDirector::Get(const UObject* WorldContext)
 void ABKDirector::BeginPlay()
 {
 	Super::BeginPlay();
-	MaxAlive = FMath::Min(MaxAlive, 20);	// every one of them is a heavy scanned person
+	MaxAlive = 58;
+	HordeSize = 24;
 	GBKDirector = this;
 	// those who came before the director
 	for (TActorIterator<ABKHero> It(GetWorld()); It; ++It) { Enlist(*It); }
@@ -95,6 +99,11 @@ void ABKDirector::BeginPlay()
 	NextSpecial = Now + 35.0;
 	NextAmbient = Now + 1.0;
 
+	// every machine has its own grass and its own far crowd
+	if (!ABKField::Get(this))
+	{
+		GetWorld()->SpawnActor<ABKField>();
+	}
 	if (HasAuthority() && !ABKBreak::Get(this))
 	{
 		GetWorld()->SpawnActor<ABKBreak>();
@@ -106,6 +115,11 @@ void ABKDirector::BeginPlay()
 void ABKDirector::Say(const FString& InText, float Seconds)
 {
 	MulticastSay(InText, Seconds);
+}
+
+void ABKDirector::Whisper(const FString& InText, float Seconds)
+{
+	MulticastSay_Implementation(InText, Seconds);
 }
 
 void ABKDirector::MulticastSay_Implementation(const FString& InText, float Seconds)
@@ -129,6 +143,10 @@ void ABKDirector::MulticastBlast_Implementation(FVector_NetQuantize At)
 	if (ABKFx* Fx = ABKFx::Get(this))
 	{
 		Fx->Blast(At);
+	}
+	if (ABKField* Field = ABKField::Get(this))
+	{
+		Field->Blast(At, 800.0f);
 	}
 	if (ABKBreak* City = ABKBreak::Get(this))
 	{
@@ -298,7 +316,16 @@ bool ABKDirector::FindSpawnPoint(float MinDistance, float MaxDistance, FVector& 
 		Candidate.Z = 20.0f;
 
 		FNavLocation Point;
-		if (bWild)
+		const ABKRail* Rail = Origin.Z < -820.0 ? ABKRail::Get(this) : nullptr;
+		if (Rail)
+		{
+			// under the ground they come out of the dark of the tunnels
+			if (!Rail->Lurk(Origin, MinDistance * 0.7f, MaxDistance * 0.8f, Point.Location))
+			{
+				continue;
+			}
+		}
+		else if (bWild)
 		{
 			// the rest of the city has no navigation mesh: any open ground is good
 			FHitResult Floor;
@@ -316,7 +343,7 @@ bool ABKDirector::FindSpawnPoint(float MinDistance, float MaxDistance, FVector& 
 		}
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSpawn), false, Focus);
 		// a roof above means the point is inside a building
-		if (GetWorld()->LineTraceTestByChannel(Point.Location + FVector(0, 0, 30000), Point.Location + FVector(0, 0, 260), ECC_Visibility, Params))
+		if (!Rail && GetWorld()->LineTraceTestByChannel(Point.Location + FVector(0, 0, 30000), Point.Location + FVector(0, 0, 260), ECC_Visibility, Params))
 		{
 			continue;
 		}
@@ -350,11 +377,15 @@ ABKInfected* ABKDirector::SpawnInfected(EBKInfectedType InType, bool bHunting, f
 	{
 		return nullptr;
 	}
-	const FTransform Spot(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Point + FVector(0, 0, 100.0f));
+	const FTransform Spot(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Point + FVector(0, 0, 96.0f));
 	ABKInfected* New = GetWorld()->SpawnActorDeferred<ABKInfected>(ABKInfected::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
 	if (New)
 	{
 		New->Setup(InType, bHunting);
+		if (!bHunting && InType == EBKInfectedType::Common && FMath::FRand() < 0.14f)
+		{
+			New->LieDown();
+		}
 		New->FinishSpawning(Spot);
 		if (!New->GetController())
 		{
@@ -365,26 +396,90 @@ ABKInfected* ABKDirector::SpawnInfected(EBKInfectedType InType, bool bHunting, f
 	return New;
 }
 
+bool ABKDirector::Rise(const FVector& At, float Yaw, int32 Seed, bool bRun)
+{
+	// a few places are left for those who come with the story
+	if (Infected.Num() >= MaxAlive - 6 || bVictory)
+	{
+		return false;
+	}
+	FHitResult Floor;
+	FCollisionQueryParams Down(SCENE_QUERY_STAT(BKFloor), false);
+	if (!GetWorld()->LineTraceSingleByChannel(Floor, At + FVector(0, 0, 190), At - FVector(0, 0, 160), ECC_Visibility, Down) || Floor.bStartPenetrating)
+	{
+		return false;
+	}
+	const FTransform Spot(FRotator(0.0f, Yaw, 0.0f), Floor.ImpactPoint + FVector(0, 0, 98.0f));
+	ABKInfected* New = GetWorld()->SpawnActorDeferred<ABKInfected>(ABKInfected::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+	if (!New)
+	{
+		return false;
+	}
+	New->Setup(EBKInfectedType::Common, bRun);
+	New->Born(Seed, bRun ? 2 : 0);
+	New->FinishSpawning(Spot);
+	if (!New->GetController())
+	{
+		New->SpawnDefaultController();
+	}
+	Infected.AddUnique(New);
+	return true;
+}
+
 void ABKDirector::OnInfectedDied(ABKInfected* Who)
 {
 	++Kills;
 	Infected.Remove(Who);
 	Bodies.RemoveAll([](const TWeakObjectPtr<ABKInfected>& It) { return !It.IsValid(); });
 	Bodies.Add(Who);
-	if (Bodies.Num() > 22)
+	if (Bodies.Num() > 80)
 	{
-		Bodies[0]->Destroy();
-		Bodies.RemoveAt(0);
+		// the bodies stay where they fell. When there are too many, the farthest one goes, and only out of sight
+		int32 Worst = 0;
+		double Most = -1.0;
+		for (int32 i = 0; i < Bodies.Num() - 1; ++i)
+		{
+			double Near = 1.0e18;
+			for (const ABKHero* It : Heroes)
+			{
+				if (IsValid(It))
+				{
+					const FVector Way = Bodies[i]->GetActorLocation() - It->GetActorLocation();
+					const double Front = FVector::DotProduct(Way.GetSafeNormal(), It->GetBaseAimRotation().Vector()) > 0.3 ? 0.25 : 1.0;
+					Near = FMath::Min(Near, Way.SizeSquared() * Front);
+				}
+			}
+			if (Near > Most)
+			{
+				Most = Near;
+				Worst = i;
+			}
+		}
+		Bodies[Worst]->Destroy();
+		Bodies.RemoveAt(Worst);
 	}
 }
 
 void ABKDirector::AlertAround(const FVector& Location, float Radius)
 {
+	if (ABKField* Field = Radius > 2500.0f ? ABKField::Get(this) : nullptr)
+	{
+		Field->Noise(Location, Radius * 2.0f);
+	}
 	for (ABKInfected* It : Infected)
 	{
 		if (IsValid(It) && FVector::DistSquared(It->GetActorLocation(), Location) < FMath::Square(Radius))
 		{
-			It->Alert();
+			// those who are near run at once, the others go to look what it was
+			const double Far = FVector::Dist(It->GetActorLocation(), Location);
+			if (Far < Radius * 0.5f || FMath::FRand() < 0.35f)
+			{
+				It->Alert();
+			}
+			else
+			{
+				It->Hear(Location);
+			}
 		}
 	}
 }
@@ -403,6 +498,50 @@ void ABKDirector::ClearFar(float Distance)
 		{
 			Infected.Remove(It);
 			It->Destroy();
+		}
+	}
+}
+
+/** People who are still alive run through the streets */
+void ABKDirector::Citizens(double Now)
+{
+	if (Now < NextCivil)
+	{
+		return;
+	}
+	NextCivil = Now + 0.7;
+	const TArray<ABKCivil*> Copy = Civils;
+	for (ABKCivil* It : Copy)
+	{
+		double Near = 1.0e9;
+		for (const ABKHero* Player : Heroes)
+		{
+			Near = FMath::Min(Near, IsValid(Player) ? FVector::Dist(It->GetActorLocation(), Player->GetActorLocation()) : 1.0e9);
+		}
+		if (Near > 10500.0)
+		{
+			Civils.Remove(It);
+			It->Destroy();
+		}
+	}
+	FVector Point;
+	if (Civils.Num() < 13 && !bFinale && !bVictory && FindSpawnPoint(1900.0f, 6500.0f, Point))
+	{
+		// somebody rarely runs alone
+		const int32 Count = FMath::Min(FMath::RandRange(1, 3), 13 - Civils.Num());
+		for (int32 i = 0; i < Count; ++i)
+		{
+			const FTransform Spot(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Point + FVector(i * 75.0f, i % 2 ? 60.0f : 0.0f, 96.0f));
+			if (ABKCivil* New = GetWorld()->SpawnActorDeferred<ABKCivil>(ABKCivil::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn))
+			{
+				New->Setup();
+				New->FinishSpawning(Spot);
+				if (!New->GetController())
+				{
+					New->SpawnDefaultController();
+				}
+				Civils.Add(New);
+			}
 		}
 	}
 }
@@ -578,7 +717,7 @@ void ABKDirector::Tick(float DeltaSeconds)
 	{
 		if (ReportFrame > 0)
 		{
-			UE_LOG(LogTemp, Display, TEXT("BirKun: fps %.1f, infected %d, kills %d, checkpoint %d, hero hp %.0f%%, horde left %d"), (GFrameCounter - ReportFrame) / (10.0 + Real - NextReport), Infected.Num(), Kills, NextCheckpoint, Hero.IsValid() ? Hero->GetHPPercent() * 100.0f : 0.0f, HordeLeft);
+			UE_LOG(LogTemp, Display, TEXT("BirKun: fps %.1f, far %d, infected %d, kills %d, checkpoint %d, hero hp %.0f%%, horde left %d"), (GFrameCounter - ReportFrame) / (10.0 + Real - NextReport), ABKField::Get(this) ? ABKField::Get(this)->Count() : -1, Infected.Num(), Kills, NextCheckpoint, Hero.IsValid() ? Hero->GetHPPercent() * 100.0f : 0.0f, HordeLeft);
 		}
 		NextReport = Real + 10.0;
 		ReportFrame = GFrameCounter;
@@ -616,7 +755,13 @@ void ABKDirector::Tick(float DeltaSeconds)
 			Targets.Add(It);
 		}
 	}
+	Civils.RemoveAll([](const ABKCivil* It) { return !IsValid(It) || It->IsDead(); });
+	for (ABKCivil* It : Civils)
+	{
+		Targets.Add(It);
+	}
 	Targets.Append(Echoes);
+	Citizens(Now);
 
 	if (Heroes.IsEmpty())
 	{
@@ -624,9 +769,9 @@ void ABKDirector::Tick(float DeltaSeconds)
 	}
 	if (bMenu || (Screen == EBKScreen::Ending && !IsShared()))
 	{
-		if (Now >= NextAmbient && Infected.Num() < 14)
+		if (Now >= NextAmbient && Infected.Num() < 24)
 		{
-			NextAmbient = Now + 0.5;
+			NextAmbient = Now + 0.3;
 			SpawnInfected(EBKInfectedType::Common, false, 1200.0f, 6000.0f);
 		}
 		NextHorde = Now + 50.0;
@@ -714,10 +859,10 @@ void ABKDirector::Tick(float DeltaSeconds)
 	// wandering infected around the route
 	if (Now >= NextAmbient)
 	{
-		NextAmbient = Now + 0.8;
-		if (Infected.Num() < 12)
+		NextAmbient = Now + 0.3;
+		if (Infected.Num() < 30)
 		{
-			SpawnInfected(EBKInfectedType::Common, false, 2500.0f, 7000.0f);
+			SpawnInfected(EBKInfectedType::Common, false, 2000.0f, 7000.0f);
 		}
 	}
 
@@ -731,7 +876,7 @@ void ABKDirector::Tick(float DeltaSeconds)
 			Say(BKStory::Word(TEXT("Орда"), TEXT("Слышите? Они идут!")), 3.5f);
 		}
 	}
-	for (int32 i = 0; i < 2 && HordeLeft > 0; ++i)
+	for (int32 i = 0; i < 3 && HordeLeft > 0; ++i)
 	{
 		if (SpawnInfected(EBKInfectedType::Common, true, 2200.0f, 5000.0f))
 		{

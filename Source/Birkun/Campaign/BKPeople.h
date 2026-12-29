@@ -42,6 +42,10 @@ namespace BKPeople
 	bool Dress(USkeletalMeshComponent* Body, const FBKLook& Look, bool bOnlyArms = false);
 
 	/** The dead do not need their own face movement */
+	/** Far people: no hair, a still face, no shadow of small parts */
+	void Cheap(USkeletalMeshComponent* Body, bool bCheap);
+	/** The full scan of clothes and the face for those who stand right in front */
+	void Fine(USkeletalMeshComponent* Body, bool bFine);
 	void Rest(USkeletalMeshComponent* Body);
 
 	/** Hangs a thing on the right hand, for any of the skeletons */

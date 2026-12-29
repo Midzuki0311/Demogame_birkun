@@ -377,6 +377,45 @@ namespace BKPeople
 		return true;
 	}
 
+	void Cheap(USkeletalMeshComponent* Body, bool bCheap)
+	{
+		TArray<USceneComponent*> Kids;
+		Body->GetChildrenComponents(true, Kids);
+		for (USceneComponent* It : Kids)
+		{
+			if (!It->ComponentHasTag(Part))
+			{
+				continue;
+			}
+			USkeletalMeshComponent* Mesh = Cast<USkeletalMeshComponent>(It);
+			if (!Mesh)
+			{
+				It->SetVisibility(!bCheap);	// hair and beard cards
+			}
+			else if (Mesh->GetAnimInstance())
+			{
+				// the face
+				Mesh->SetComponentTickInterval(bCheap ? 0.12f : 0.0f);
+				Mesh->SetCastShadow(!bCheap);
+			}
+		}
+	}
+
+	void Fine(USkeletalMeshComponent* Body, bool bFine)
+	{
+		TArray<USceneComponent*> Kids;
+		Body->GetChildrenComponents(true, Kids);
+		for (USceneComponent* It : Kids)
+		{
+			USkeletalMeshComponent* Mesh = It->ComponentHasTag(Part) ? Cast<USkeletalMeshComponent>(It) : nullptr;
+			if (Mesh)
+			{
+				Mesh->OverrideMinLOD(bFine ? 0 : 1);
+				Mesh->SetForcedLOD(bFine ? 1 : 0);	// 1 is the first level, 0 lets the engine choose
+			}
+		}
+	}
+
 	void Rest(USkeletalMeshComponent* Body)
 	{
 		TArray<USceneComponent*> Kids;
@@ -571,6 +610,7 @@ void ABKCorpse::Tick(float DeltaSeconds)
 		Body->PutAllRigidBodiesToSleep();
 		Body->bNoSkeletonUpdate = true;
 		Body->SetComponentTickEnabled(false);
+		Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);		// nothing left for the physics to count
 	}
 	if (Away > 8500.0f)
 	{

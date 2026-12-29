@@ -5,6 +5,8 @@
 #include "BKCampaign.h"
 #include "BKNet.h"
 #include "BKPeople.h"
+#include "BKLife.h"
+#include "BKRail.h"
 #include "BKRide.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -183,6 +185,51 @@ bool ABKTest::Do(const TArray<FString>& W)
 		PC->SetViewTarget(Camera);
 		return true;
 	}
+	if (What == TEXT("orbit") && PC && Director)
+	{
+		// orbit friend yaw distance height fov: a camera that goes with him
+		int32 Left = static_cast<int32>(F(1));
+		TArray<ACharacter*> Who;
+		if (F(1) >= 100.0f && Hero)
+		{
+			// 100 and more: those who run away, the nearest first
+			Left -= 100;
+			for (ABKCivil* It : Director->GetCivils())
+			{
+				if (IsValid(It))
+				{
+					Who.Add(It);
+				}
+			}
+			const FVector Me = Hero->GetActorLocation();
+			Who.Sort([Me](const ACharacter& A, const ACharacter& B) { return FVector::DistSquared(A.GetActorLocation(), Me) < FVector::DistSquared(B.GetActorLocation(), Me); });
+		}
+		else
+		{
+			for (ABKFriend* It : Director->GetFriends())
+			{
+				Who.Add(It);
+			}
+		}
+		for (ACharacter* It : Who)
+		{
+			if (IsValid(It) && Left-- == 0)
+			{
+				if (!Camera)
+				{
+					Camera = GetWorld()->SpawnActor<ACameraActor>();
+				}
+				Camera->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+				Camera->GetCameraComponent()->SetConstraintAspectRatio(false);
+				Camera->GetCameraComponent()->SetFieldOfView(F(5, 50.0f));
+				const FVector Eye = It->GetActorLocation() + FRotator(0.0f, It->GetActorRotation().Yaw + F(2), 0.0f).Vector() * F(3, 200.0f) + FVector(0, 0, F(4, 50.0f));
+				Camera->SetActorLocationAndRotation(Eye, (It->GetActorLocation() + FVector(0, 0, 45.0f) - Eye).Rotation());
+				Camera->AttachToActor(It, FAttachmentTransformRules::KeepWorldTransform);
+				PC->SetViewTarget(Camera);
+			}
+		}
+		return true;
+	}
 	if (What == TEXT("eyes") && PC && Hero)
 	{
 		PC->SetViewTarget(Hero);
@@ -191,6 +238,32 @@ bool ABKTest::Do(const TArray<FString>& W)
 	if (What == TEXT("god"))
 	{
 		bGod = true;
+		return false;
+	}
+	if (What == TEXT("hands") && Director)
+	{
+		// where the gun is and where every worn part has the right hand
+		for (const ABKFriend* It : Director->GetFriends())
+		{
+			if (!IsValid(It))
+			{
+				continue;
+			}
+			FString Line;
+			TInlineComponentArray<UMeshComponent*> All(It);
+			for (UMeshComponent* Mesh : All)
+			{
+				if (USkeletalMeshComponent* Skin = Cast<USkeletalMeshComponent>(Mesh))
+				{
+					Line += FString::Printf(TEXT(" | %s %s lod %d"), *GetNameSafe(Skin->GetSkeletalMeshAsset()), *(Skin->GetBoneLocation(TEXT("hand_r")) - It->GetActorLocation()).ToCompactString(), Skin->GetPredictedLODLevel());
+				}
+				else
+				{
+					Line += FString::Printf(TEXT(" | GUN %s %s on %s"), *GetNameSafe(Mesh->GetAttachParent()), *(Mesh->GetComponentLocation() - It->GetActorLocation()).ToCompactString(), *Mesh->GetAttachSocketName().ToString());
+				}
+			}
+			UE_LOG(LogTemp, Display, TEXT("BKHand %s%s"), *It->GetFriendName(), *Line);
+		}
 		return false;
 	}
 	if (What == TEXT("dilate"))
@@ -225,7 +298,11 @@ bool ABKTest::Do(const TArray<FString>& W)
 			const FVector Spot = Hero->GetActorLocation() + Flat.RotateVector(FVector(F(2, 300.0f), (i - (Num - 1) * 0.5f) * 95.0f, 0.0f));
 			if (ABKInfected* New = GetWorld()->SpawnActor<ABKInfected>(Spot, FRotator(0.0f, Flat.Yaw + 180.0f, 0.0f), Params))
 			{
-				New->Setup(static_cast<EBKInfectedType>(static_cast<int32>(F(3))), true);
+				New->Setup(static_cast<EBKInfectedType>(static_cast<int32>(F(3))), F(5) < 0.5f);
+				if (F(5) > 1.5f)
+				{
+					New->LieDown();
+				}
 				New->Stun(F(4, 60.0f));
 			}
 		}
@@ -337,6 +414,25 @@ bool ABKTest::Do(const TArray<FString>& W)
 				UE_LOG(LogTemp, Display, TEXT("BKState   hero %s person %d mine %d at %s hp %.2f up %d down %d dead %d item '%s' car %s seat %d away %d mode %d"), *It->GetNick(), It->GetPerson(), It->IsLocallyControlled() ? 1 : 0, *It->GetActorLocation().ToCompactString(), It->GetHPPercent(), It->IsUp(), It->IsDown(), It->IsDead(), *It->GetHeldName(), It->GetCar() ? *It->GetCar()->GetName() : TEXT("-"), It->GetSeat(), It->IsBusy(), static_cast<int32>(It->GetCharacterMovement()->MovementMode));
 			}
 		}
+		for (TActorIterator<ABKTrain> It(GetWorld()); It; ++It)
+		{
+			UE_LOG(LogTemp, Display, TEXT("BKState   train at %s open %d heard %.2f"), *It->GetActorLocation().ToCompactString(), It->IsOpen(), It->GetHeard());
+		}
+		for (TActorIterator<ABKLift> It(GetWorld()); It; ++It)
+		{
+			if (Hero && FVector::Dist2D(It->GetActorLocation(), Hero->GetActorLocation()) < 2000.0)
+			{
+				const UPrimitiveComponent* On = Hero->GetMovementBase();
+				UE_LOG(LogTemp, Display, TEXT("BKState   lift cabin %s mesh %d coll %d base %s"), *It->Cabin->GetComponentLocation().ToCompactString(), It->Cabin->GetStaticMesh() != nullptr, static_cast<int32>(It->Cabin->GetCollisionEnabled()), On ? *On->GetName() : TEXT("-"));
+			}
+		}
+		int32 Dead = 0, Carried = 0;
+		for (TActorIterator<ABKInfected> It(GetWorld()); It; ++It)
+		{
+			Dead += It->IsDead();
+			Carried += It->IsDead() && It->GetAttachParentActor() != nullptr;
+		}
+		UE_LOG(LogTemp, Display, TEXT("BKState   civils %d bodies %d carried %d high %.2f"), Director->GetCivils().Num(), Dead, Carried, Hero ? Hero->GetHigh() : 0.0f);
 		for (const ABKFriend* It : Director->GetFriends())
 		{
 			if (IsValid(It))

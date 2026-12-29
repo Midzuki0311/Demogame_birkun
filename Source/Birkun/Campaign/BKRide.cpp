@@ -779,9 +779,38 @@ void ABKCar::GetView(FMinimalViewInfo& Out, const FRotator& Look, float DT, int3
 
 // ---------------------------------------------------------------- Metro
 
+/** Nobody has to press anything: whoever walks into the door is behind it */
+void ABKDoorway::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const double Now = GetWorld()->GetTimeSeconds();
+	const ABKDirector* Director = ABKDirector::Get(this);
+	if (!HasAuthority() || !Director || Now < OpenAt)
+	{
+		return;
+	}
+	const FVector Door = GetUsePoint();
+	const FVector In = GetActorForwardVector() * (bDown ? -1.0f : 1.0f);
+	for (ABKHero* It : Director->GetHeroes())
+	{
+		if (!IsValid(It) || !It->IsUp() || It->IsFlying() || It->GetCar())
+		{
+			continue;
+		}
+		const FVector Away = It->GetActorLocation() - Door;
+		if (Away.Size2D() < (bDown ? 190.0f : 130.0f) && FMath::Abs(Away.Z) < 220.0f && FVector::DotProduct(It->GetVelocity().GetSafeNormal2D(), In) > 0.35f && It->GetVelocity().Size2D() > 90.0f)
+		{
+			OpenAt = Now + 1.2;
+			Use(It);
+			return;
+		}
+	}
+}
+
 ABKDoorway::ABKDoorway()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickInterval = 0.1f;
 	Shape = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Shape"));
 	RootComponent = Shape;
 	Shape->SetCollisionProfileName(FName("BlockAll"));
@@ -825,6 +854,79 @@ bool ABKMetro::UseHere(ABKHero* Hero)
 		Hero->OpenMetro(this);
 	}
 	return true;
+}
+
+struct FBKPlan
+{
+	const TCHAR* Name;
+	float X, Y;
+	int32 Line;
+};
+
+static const FBKPlan BKPlan[] = {
+	{ TEXT("Buyuk ipak yoʻli"), 8.00f, 2.00f, 0 },
+	{ TEXT("Pushkin"), 6.70f, 1.35f, 0 },
+	{ TEXT("Hamid Olimjon"), 5.40f, 0.70f, 0 },
+	{ TEXT("Amir Temur xiyoboni"), 4.00f, 0.00f, 0 },
+	{ TEXT("Mustaqillik maydoni"), 2.00f, 0.00f, 0 },
+	{ TEXT("Paxtakor"), 0.00f, 0.00f, 0 },
+	{ TEXT("Xalqlar doʻstligi"), -2.00f, 0.00f, 0 },
+	{ TEXT("Milliy bogʻ"), -3.00f, -1.00f, 0 },
+	{ TEXT("Novza"), -4.00f, -2.00f, 0 },
+	{ TEXT("Mirzo Ulugʻbek"), -5.00f, -3.00f, 0 },
+	{ TEXT("Chilonzor"), -6.00f, -4.00f, 0 },
+	{ TEXT("Olmazor"), -7.00f, -5.00f, 0 },
+	{ TEXT("Beruniy"), -4.00f, 4.70f, 1 },
+	{ TEXT("Tinchlik"), -3.00f, 3.70f, 1 },
+	{ TEXT("Chorsu"), -2.00f, 2.70f, 1 },
+	{ TEXT("Gʻafur Gʻulom"), -1.00f, 1.70f, 1 },
+	{ TEXT("Alisher Navoiy"), 0.00f, 0.70f, 1 },
+	{ TEXT("Oʻzbekiston"), 0.00f, -1.20f, 1 },
+	{ TEXT("Kosmonavtlar"), 1.00f, -2.20f, 1 },
+	{ TEXT("Oybek"), 2.30f, -3.20f, 1 },
+	{ TEXT("Toshkent"), 3.70f, -3.90f, 1 },
+	{ TEXT("Mashinasozlar"), 5.10f, -4.60f, 1 },
+	{ TEXT("Doʻstlik"), 6.50f, -5.30f, 1 },
+	{ TEXT("Turkiston"), 4.00f, 6.10f, 2 },
+	{ TEXT("Yunusobod"), 4.00f, 5.20f, 2 },
+	{ TEXT("Shahriston"), 4.00f, 4.30f, 2 },
+	{ TEXT("Bodomzor"), 4.00f, 3.40f, 2 },
+	{ TEXT("Minor"), 4.00f, 2.50f, 2 },
+	{ TEXT("Abdulla Qodiriy"), 4.00f, 1.60f, 2 },
+	{ TEXT("Yunus Rajabiy"), 4.00f, 0.70f, 2 },
+	{ TEXT("Mingoʻrik"), 2.30f, -2.50f, 2 },
+};
+
+bool ABKMetro::OnPlan(const FString& Station, FVector2f& At, int32& OutLine)
+{
+	for (const FBKPlan& It : BKPlan)
+	{
+		if (Station == It.Name)
+		{
+			At = FVector2f(It.X, It.Y);
+			OutLine = It.Line;
+			return true;
+		}
+	}
+	return false;
+}
+
+TArray<FVector2f> ABKMetro::PlanOf(int32 InLine)
+{
+	TArray<FVector2f> Out;
+	for (const FBKPlan& It : BKPlan)
+	{
+		if (It.Line == InLine)
+		{
+			Out.Emplace(It.X, It.Y);
+			if (FCString::Strcmp(It.Name, TEXT("Yunus Rajabiy")) == 0)
+			{
+				Out.Emplace(4.0f, -0.35f);
+				Out.Emplace(3.2f, -1.6f);
+			}
+		}
+	}
+	return Out;
 }
 
 TArray<ABKMetro*> ABKMetro::All(const UObject* World)

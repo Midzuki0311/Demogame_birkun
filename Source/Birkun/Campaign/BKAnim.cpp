@@ -253,7 +253,7 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		switch (F.Rig)
 		{
 		case EBKRig::Person: Person(Output, R, Hold, Act); break;
-		case EBKRig::Zombie: Zombie(R, 1.0f - Act * 0.75f); break;
+		case EBKRig::Zombie: Zombie(R, 1.0f - Act); break;
 		case EBKRig::Arms: Arms(Output, R); break;
 		case EBKRig::Seat: Seat(R); break;
 		case EBKRig::Face: Face(R); break;
@@ -303,17 +303,18 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 			const FRig H(Other.Pose);
 			const int32 First = R.Find(S1);
 			const FQuat Want = FQuat::Slerp(R.CS[First].GetRotation(), H.CS[First].GetRotation(), Hold);
-			TArray<bool, TInlineAllocator<160>> Upper;
+			const int32 Fists[2] = { R.Find(ArmL[2]), R.Find(ArmR[2]) };
+			TArray<uint8, TInlineAllocator<160>> Upper;		// 1 above the belt, 2 fingers
 			Upper.SetNumZeroed(R.CS.Num());
 			for (int32 i = First; i < R.CS.Num(); ++i)
 			{
 				const int32 Up = R.Parent(i);
-				Upper[i] = i == First || (Up != INDEX_NONE && Upper[Up]);
+				Upper[i] = i == First ? 1 : Up == INDEX_NONE ? 0 : Up == Fists[0] || Up == Fists[1] ? (Upper[Up] ? 2 : 0) : Upper[Up];
 				if (Upper[i] && i != First)
 				{
 					const FCompactPoseBoneIndex Bone(i);
 					FTransform New;
-					New.Blend(R.P[Bone], Other.Pose[Bone], Hold);
+					New.Blend(R.P[Bone], Other.Pose[Bone], Upper[i] == 2 ? 1.0f : Hold);		// the fingers never let the gun go
 					R.P[Bone] = New;
 				}
 			}
@@ -338,31 +339,114 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 			R.Turn(S3, Y, F.Flinch.Y);
 		}
 
-		const float Left = F.LeftAlpha * (1.0f - Act);
-		const int32 Hand = R.Find(ArmR[2]);
-		const float Point = Hold * (1.0f - Act);
-		if (Point > 0.05f && Hand != INDEX_NONE)
+		// the head looks around by itself while nothing happens
+		const float Calm = (1.0f - F.Shoulder) * (1.0f - Act);
+		R.Turn(Neck, Z, Wave(F.Clock * 0.35f, F.Seed) * 26.0f * Calm);
+		R.Turn(Head, Z, Wave(F.Clock * 0.35f, F.Seed) * 22.0f * Calm);
+		R.Turn(Head, X, (7.0f + Wave(F.Clock * 0.5f, F.Seed + 4.0f) * 8.0f) * Calm);
+		if (F.LeftAlpha > 0.01f && F.Hold.Clip)
 		{
-			// the barrel looks exactly where the eyes look, whatever the skeleton
-			const FVector Now = (UBKAnim::Grip() * R.CS[Hand]).GetUnitAxis(EAxis::Y);
+			HoldGun(R, F.LeftAlpha * (1.0f - Act));
+		}
+	}
+
+	/** Puts the gun where a trained man would hold it: lowered across the chest, at the shoulder, or tight to the body on the run. Both hands follow the gun */
+	void HoldGun(BKRig::FRig& R, float Amount)
+	{
+		using namespace BKRig;
+		if (Amount < 0.01f || R.Find(ArmR[2]) == INDEX_NONE || R.Find(ArmL[2]) == INDEX_NONE)
+		{
+			return;
+		}
+		auto Pointing = [](const FVector& Way, float Roll) -> FQuat
+		{
+			const FQuat Look = FRotationMatrix::MakeFromYZ(Way.GetSafeNormal(), FVector::UpVector).ToQuat();
+			return (Look * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(Roll))).GetNormalized();
+		};
+		FVector ShR = R.At(ArmR[0]), ShL = R.At(ArmL[0]);
+		FVector Across = ShL - ShR;
+		Across.Z = 0.0;
+		Across.Normalize();
+		const FVector Front = FVector::CrossProduct(FVector::UpVector, Across);
+		const FVector Chest = (ShL + ShR) * 0.5;
+		const bool bStock = F.Butt > 15.0f && !F.bPistol;
+		const float Swing = FMath::Sin(F.Stride), Hop = FMath::Abs(FMath::Cos(F.Stride));
+
+		// lowered
+		const FVector LowWay = bStock ? Front * 0.62f + Across * 0.60f - Z * 0.50f : Front * 0.80f + Across * 0.18f - Z * 0.58f;
+		const FVector LowAt = Chest + (bStock ? Across * -3.0f + Front * 25.0f - Z * 17.0f : Across * -3.0f + Front * 31.0f - Z * 21.0f);
+		FQuat Turn = Pointing(LowWay, bStock ? -8.0f : 0.0f);
+		FVector At = LowAt + FVector(0, 0, FMath::Sin(F.Clock * 1.7f + F.Seed) * 0.5f);
+
+		// on the run
+		if (F.Run > 0.01f)
+		{
+			const FVector RunWay = bStock ? Across * 0.82f + Front * 0.34f + Z * (0.34f + 0.05f * Swing) : Front * 0.55f + Across * 0.42f + Z * 0.62f;
+			const FVector RunAt = Chest + (bStock ? Across * (-11.0f + Swing * 3.0f) + Front * 21.0f - Z * (21.0f - Hop * 2.5f) : Across * (-13.0f + Swing * 4.0f) + Front * 24.0f - Z * (17.0f - Hop * 2.5f));
+			Turn = FQuat::Slerp(Turn, Pointing(RunWay, bStock ? 14.0f : 0.0f), F.Run);
+			At = FMath::Lerp(At, RunAt, F.Run);
+		}
+
+		// at the shoulder: the barrel looks exactly where the eyes look
+		if (F.Shoulder > 0.01f)
+		{
 			const float Yaw = FMath::DegreesToRadians(F.Yaw), Pitch = FMath::DegreesToRadians(F.Pitch);
-			const FVector Want(-FMath::Sin(Yaw) * FMath::Cos(Pitch), FMath::Cos(Yaw) * FMath::Cos(Pitch), FMath::Sin(Pitch));
-			FVector Axis;
-			float Angle;
-			FQuat::FindBetweenNormals(Now, Want).ToAxisAndAngle(Axis, Angle);
-			FTransform New = R.CS[Hand];
-			New.SetRotation((FQuat(Axis, FMath::Clamp(Angle, -0.8f, 0.8f) * Point) * New.GetRotation()).GetNormalized());
-			R.Set(Hand, New);
+			const FVector Way(-FMath::Sin(Yaw) * FMath::Cos(Pitch), FMath::Cos(Yaw) * FMath::Cos(Pitch), FMath::Sin(Pitch));
+			const FQuat Aim = Pointing(Way, 0.0f);
+			const FVector Up = Aim.RotateVector(Z), Right = Aim.RotateVector(X) * -1.0f;
+			R.Turn(Head, Y, (bStock ? 9.0f : 3.0f) * F.Shoulder * Amount);
+			R.Turn(Neck, X, -5.0f * F.Shoulder * Amount);
+			const FVector Skull = R.At(Head);
+			const FVector Eye = Skull + Way * 9.0f + Up * 7.5f;
+			FVector AimAt;
+			if (bStock)
+			{
+				const FVector Pocket = ShR + Across * 4.5f + Front * 9.0f + Z * 1.0f;
+				AimAt = Pocket + Way * F.Butt;
+				// the stock slides up until the sight is before the eye
+				const float Need = static_cast<float>(FVector::DotProduct(Eye - (AimAt + Up * F.Rear.Z), Up)) - 3.0f;
+				AimAt += Up * FMath::Clamp(Need, -4.0f, 9.0f);
+			}
+			else
+			{
+				AimAt = Eye + Way * (F.bPistol ? 46.0f : 40.0f) - Up * (F.Rear.Z + 3.5f) + Right * 1.5f;
+			}
+			Turn = FQuat::Slerp(Turn, Aim, F.Shoulder);
+			At = FMath::Lerp(At, AimAt, F.Shoulder);
 		}
-		if (Left > 0.01f && Hand != INDEX_NONE)
+
+		FVector Palm = F.Guard;
+		if (F.Load >= 0.0f)
 		{
-			const FTransform Held = UBKAnim::Grip() * R.CS[Hand];
-			const FTransform Goal = F.bPistol ? F.Left * Held : R.Support(Held, F.Guard);
-			const FQuat Turned = Goal.GetRotation();
-			R.Limb(ArmL[0], ArmL[1], ArmL[2], Goal.GetLocation(), R.At(ArmL[1]) + FVector(14, 0, -30), Left, &Turned);
-			const float Bend[3] = { 30.0f, 42.0f, 25.0f };
-			R.Wrap(Bend, Left);
+			// the left hand takes the old magazine out and brings a new one
+			const float T = F.Load;
+			auto Part = [T](float A, float B) { return FMath::SmoothStep(A, B, T); };
+			const float Tilt = Part(0.0f, 0.14f) * (1.0f - Part(0.84f, 1.0f));
+			Turn = (Turn * FQuat(FVector(0, 1, 0), FMath::DegreesToRadians(-20.0f * Tilt)) * FQuat(FVector(1, 0, 0), FMath::DegreesToRadians(12.0f * Tilt))).GetNormalized();
+			At -= Z * 7.0f * Tilt;
+			const FVector Away = F.Magazine + FVector(12.0f, -12.0f, -30.0f);
+			Palm = F.bShells ? UBKAnim::Feed(T, F.Guard, F.Magazine) : T < 0.18f ? FMath::Lerp(F.Guard, F.Magazine, Part(0.0f, 0.18f)) : T < 0.40f ? FMath::Lerp(F.Magazine, Away, Part(0.22f, 0.40f)) : T < 0.64f ? FMath::Lerp(Away, F.Magazine, Part(0.42f, 0.64f)) : FMath::Lerp(F.Magazine, F.Guard, Part(0.72f, 0.92f));
 		}
+
+		const FTransform Gun(Turn, At);
+		const FTransform Right = UBKAnim::Grip().Inverse() * Gun;
+		const FQuat QR = Right.GetRotation();
+		R.Limb(ArmR[0], ArmR[1], ArmR[2], Right.GetLocation(), ShR - Across * 26.0f - Front * 14.0f - Z * 34.0f, Amount, &QR);
+
+		// the left hand goes as far along the barrel as the arm lets
+		const float Long = static_cast<float>(FVector::Dist(R.At(ArmL[0]), R.At(ArmL[1])) + FVector::Dist(R.At(ArmL[1]), R.At(ArmL[2]))) * 0.985f;
+		const FTransform Real = UBKAnim::Grip() * R.CS[R.Find(ArmR[2])];
+		const FTransform Held = Amount > 0.98f ? Real : Gun;
+		FTransform Left = F.bPistol && F.Load < 0.0f ? F.Left * Held : R.Support(Held, Palm);
+		for (int32 i = 0; i < 12 && !F.bPistol && Palm.Y > 7.0f && FVector::Dist(Left.GetLocation(), R.At(ArmL[0])) > Long; ++i)
+		{
+			Palm.Y -= 2.5f;
+			Left = R.Support(Held, Palm);
+		}
+		const FQuat QL = Left.GetRotation();
+		R.Limb(ArmL[0], ArmL[1], ArmL[2], Left.GetLocation(), ShL + Across * 16.0f + Front * 4.0f - Z * 42.0f, Amount, &QL);
+		const float Bend[3] = { 30.0f, 42.0f, 25.0f };
+		R.Wrap(Bend, Amount);
 	}
 
 	void Zombie(BKRig::FRig& R, float Amount)
@@ -370,16 +454,20 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		using namespace BKRig;
 		const float S = F.Seed, T = F.Clock;
 		const bool bLeftLead = FMath::Frac(S * 3.17f) < 0.5f;
-		// a dragging leg: the hips drop to one side
-		R.Turn(Pelvis, Y, (bLeftLead ? 1.0f : -1.0f) * (3.0f + 3.0f * FMath::Frac(S * 7.3f)) * Amount);
-		R.Turn(S1, X, -F.Bend * 0.45f * Amount);
-		R.Turn(S3, X, -F.Bend * 0.55f * Amount);
-		R.Turn(S3, Y, (FMath::Frac(S * 5.1f) - 0.5f) * 26.0f * Amount + Wave(T * 0.9f, S) * 5.0f);
-		R.Turn(S5, Z, Wave(T * 0.7f, S + 3.0f) * 12.0f * Amount);
-		R.Turn(Neck, X, F.Bend * 0.55f);
-		R.Turn(Neck, Y, (FMath::Frac(S * 9.7f) - 0.5f) * 50.0f + Wave(T * 1.3f, S + 5.0f) * 9.0f);
+		// recorded movement of real actors needs only a little of our own
+		const float Own = Amount * FMath::Lerp(1.0f, 0.28f, F.Real);
+		R.Turn(Pelvis, Y, (bLeftLead ? 1.0f : -1.0f) * (3.0f + 3.0f * FMath::Frac(S * 7.3f)) * Own);
+		R.Turn(S1, X, -F.Bend * 0.45f * Own);
+		R.Turn(S3, X, -F.Bend * 0.55f * Own);
+		R.Turn(S3, Y, (FMath::Frac(S * 5.1f) - 0.5f) * 26.0f * Own + Wave(T * 0.9f, S) * 4.0f * Amount + F.Side * Amount);
+		R.Turn(S5, Z, Wave(T * 0.7f, S + 3.0f) * 9.0f * Amount);
+		R.Turn(Neck, X, F.Bend * 0.55f * Own);
+		R.Turn(Neck, Y, ((FMath::Frac(S * 9.7f) - 0.5f) * 38.0f + Wave(T * 1.1f, S + 5.0f) * 8.0f) * Amount);
+		// the eyes stay on the victim
+		R.Turn(Neck, Z, F.Yaw * 0.45f * Amount);
+		R.Turn(Head, Z, F.Yaw * 0.45f * Amount);
 		// sharp twitches from time to time
-		const float Twitch = FMath::Pow(FMath::Max(0.0f, Wave(T * 1.9f, S + 9.0f)), 3.0f) * 70.0f;
+		const float Twitch = FMath::Pow(FMath::Max(0.0f, Wave(T * 1.9f, S + 9.0f)), 3.0f) * 60.0f * Amount;
 		R.Turn(Head, Z, Twitch * (bLeftLead ? 1.0f : -1.0f));
 		if (!F.Flinch.IsNearlyZero(0.1))
 		{
@@ -388,7 +476,8 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 			R.Turn(S3, Y, F.Flinch.Y);
 			R.Turn(Neck, X, F.Flinch.X * 0.5f);
 		}
-		if (F.Reach > 0.01f)
+		const float Reach = F.Reach * FMath::Lerp(1.0f, 0.62f, F.Real);
+		if (Reach > 0.01f)
 		{
 			for (int32 i = 0; i < 2; ++i)
 			{
@@ -397,7 +486,46 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 				const float Lead = (i == 0) == bLeftLead ? 1.0f : 0.55f;
 				const FVector Shoulder = R.At(Arm[0]);
 				const FVector Goal = Shoulder + FVector(Way * (-6.0f + Wave(T * 1.1f, S + i) * 14.0f), 34.0f + 14.0f * Lead + Wave(T * 1.5f, S + 2.0f + i) * 10.0f, (Lead > 0.9f ? -4.0f : -26.0f) + Wave(T * 1.2f, S + 4.0f + i) * 14.0f);
-				R.Limb(Arm[0], Arm[1], Arm[2], Goal, Shoulder + FVector(Way * 30.0f, 10.0f, -30.0f), F.Reach * Lead * Amount);
+				R.Limb(Arm[0], Arm[1], Arm[2], Goal, Shoulder + FVector(Way * 30.0f, 10.0f, -30.0f), Reach * Lead * Amount);
+			}
+		}
+		if (F.ClawTime >= 0.0f && F.ClawTime < 1.0f)
+		{
+			// the arm goes up and back, tears down across the victim and falls
+			const float C = F.ClawTime;
+			auto Path = [C](const FVector (&K)[4]) -> FVector
+			{
+				static const float At[4] = { 0.18f, 0.32f, 0.46f, 0.70f };
+				if (C <= At[0]) { return K[0]; }
+				for (int32 i = 1; i < 4; ++i)
+				{
+					if (C <= At[i])
+					{
+						const float U = (C - At[i - 1]) / (At[i] - At[i - 1]);
+						return FMath::Lerp(K[i - 1], K[i], U * U * (3.0f - 2.0f * U));
+					}
+				}
+				return K[3];
+			};
+			const float In = FMath::SmoothStep(0.0f, 0.16f, C) * (1.0f - FMath::SmoothStep(0.72f, 1.0f, C));
+			const float Hit = FMath::SmoothStep(0.2f, 0.40f, C) * (1.0f - FMath::SmoothStep(0.55f, 1.0f, C));
+			const float Cock = FMath::SmoothStep(0.0f, 0.18f, C) * (1.0f - FMath::SmoothStep(0.2f, 0.36f, C));
+			const float Turn = F.Claw == 2 ? 0.0f : F.Claw == 1 ? -1.0f : 1.0f;
+			R.Turn(S1, X, (Cock * 7.0f - Hit * 20.0f) * Amount);
+			R.Turn(S3, X, (Cock * 5.0f - Hit * 14.0f) * Amount);
+			R.Turn(S3, Z, Turn * (Hit * 26.0f - Cock * 20.0f) * Amount);
+			R.Turn(Neck, X, Hit * 22.0f * Amount);
+			for (int32 i = 0; i < 2; ++i)
+			{
+				if (F.Claw != 2 && F.Claw != 1 - i)
+				{
+					continue;
+				}
+				const FName* Arm = i ? ArmR : ArmL;
+				const float Way = i ? -1.0f : 1.0f;
+				const FVector Keys[4] = { FVector(Way * 20.0f, -8.0f, 34.0f), FVector(Way * 6.0f, 34.0f, 30.0f), FVector(Way * -20.0f, 50.0f, -14.0f), FVector(Way * -14.0f, 26.0f, -44.0f) };
+				const FVector Shoulder = R.At(Arm[0]);
+				R.Limb(Arm[0], Arm[1], Arm[2], Shoulder + Path(Keys), Shoulder + FVector(Way * 42.0f, -6.0f, 6.0f), In * Amount);
 			}
 		}
 	}
@@ -520,6 +648,23 @@ FTransform UBKAnim::LeftHand(bool bPistol, const FVector& InGuard)
 	return FTransform(FQuat(0.5724, 0.7626, -0.3009, -0.0151).GetNormalized(), InGuard + FVector(CVarHandX.GetValueOnAnyThread(), CVarHandY.GetValueOnAnyThread(), CVarHandZ.GetValueOnAnyThread()));
 }
 
+FVector UBKAnim::Feed(float T, const FVector& InGuard, const FVector& Port)
+{
+	const FVector Belt = Port + FVector(8.0f, -9.0f, -20.0f);
+	if (T < 0.12f)
+	{
+		return FMath::Lerp(InGuard, Belt, FMath::SmoothStep(0.0f, 0.12f, T));
+	}
+	if (T > 0.84f)
+	{
+		return FMath::Lerp(Port, InGuard, FMath::SmoothStep(0.84f, 0.96f, T));
+	}
+	// three times from the belt to the port
+	const float C = FMath::Frac((T - 0.12f) / 0.24f);
+	const float In = T > 0.80f ? 1.0f : FMath::SmoothStep(0.05f, 0.5f, C) * (T < 0.60f ? 1.0f - FMath::SmoothStep(0.62f, 1.0f, C) : 1.0f);
+	return FMath::Lerp(Belt, Port, In);
+}
+
 FAnimInstanceProxy* UBKAnim::CreateAnimInstanceProxy()
 {
 	return new FBKAnimProxy(this);
@@ -565,6 +710,65 @@ void UBKAnim::Flinch(const FVector& WorldDirection, float Force)
 		Frame.Flinch += FVector(-Local.Y, Local.X, 0.0) * Force;
 		Frame.Flinch = Frame.Flinch.GetClampedToMaxSize(38.0);
 	}
+}
+
+void UBKAnim::Claw(int32 Which, float Rate)
+{
+	Frame.Claw = Which;
+	Frame.ClawTime = 0.0f;
+	ClawRate = Rate;
+}
+
+// clips made from motion capture, they stand on the place, so the speed is written here
+struct FBKWalk
+{
+	const TCHAR* Name;
+	float Speed;
+};
+
+static const FBKWalk BKWalks[] = {
+	{ TEXT("Zombie/Walk01"), 49.0f }, { TEXT("Zombie/Walk02"), 86.0f }, { TEXT("Zombie/Walk03"), 76.0f }, { TEXT("Zombie/Walk04"), 75.0f }, { TEXT("Zombie/Walk05"), 42.0f }, { TEXT("Zombie/Walk06"), 47.0f },
+	{ TEXT("Zombie/Walk07"), 71.0f }, { TEXT("Zombie/Walk08"), 61.0f }, { TEXT("Zombie/Walk09"), 51.0f }, { TEXT("Zombie/Walk10"), 61.0f }, { TEXT("Zombie/Walk11"), 116.0f } };
+static const FBKWalk BKHurry[] = { { TEXT("Zombie/Walk11"), 116.0f }, { TEXT("Zombie/Walk02"), 86.0f }, { TEXT("Zombie/Walk03"), 76.0f }, { TEXT("Zombie/Walk04"), 75.0f }, { TEXT("Zombie/Walk07"), 71.0f } };
+static const FBKWalk BKRuns[] = {
+	{ TEXT("Zombie/Run04"), 363.0f }, { TEXT("Zombie/Run05"), 292.0f }, { TEXT("Zombie/Run06"), 354.0f }, { TEXT("Zombie/Run07"), 292.0f }, { TEXT("Zombie/Run01"), 363.0f }, { TEXT("Zombie/Run04"), 363.0f }, { TEXT("Zombie/Run07"), 292.0f }, { TEXT("Zombie/Run03"), 354.0f } };
+static const TCHAR* const BKIdles[] = { TEXT("Zombie/Idle01"), TEXT("Zombie/Idle02"), TEXT("Zombie/Idle03"), TEXT("Zombie/Idle01") };
+
+template<int32 N>
+static const FBKWalk& BKPick(const FBKWalk (&From)[N], float Seed)
+{
+	return From[FMath::Clamp(FMath::FloorToInt32(FMath::Frac(Seed * 1.37f) * N), 0, N - 1)];
+}
+
+float UBKAnim::Shamble(float InSeed)
+{
+	return BKPick(BKWalks, InSeed).Speed * 1.12f;
+}
+
+void UBKAnim::Load(float Seconds)
+{
+	Frame.Load = 0.0f;
+	LoadRate = 1.0f / FMath::Max(0.3f, Seconds);
+}
+
+// recorded steps of real people
+static const FBKWalk BKSprints[] = { { TEXT("Human/Run01"), 436.0f }, { TEXT("Human/Run02"), 418.0f }, { TEXT("Human/Run03"), 370.0f } };
+static const FBKWalk BKFlee[] = { { TEXT("Human/Run01"), 436.0f }, { TEXT("Human/Run02"), 418.0f }, { TEXT("Human/Run03"), 370.0f }, { TEXT("Human/Run04"), 317.0f }, { TEXT("Human/Run05"), 282.0f } };
+static const FBKWalk BKStroll[] = { { TEXT("Human/Walk01"), 150.0f }, { TEXT("Human/Walk02"), 180.0f }, { TEXT("Human/Walk03"), 131.0f }, { TEXT("Human/Walk04"), 117.0f }, { TEXT("Human/Walk05"), 103.0f } };
+
+/** The dead stand, walk and run with their own clips */
+void UBKAnim::Roam(float Speed)
+{
+	Frame.Real = Clip(BKWalks[0].Name) ? 1.0f : 0.0f;
+	Mixing = 0.34f;
+	if (Speed < 9.0f)
+	{
+		Want(BKIdles[FMath::FloorToInt32(FMath::Frac(Seed * 2.71f) * 4.0f) & 3], 0.85f + 0.3f * FMath::Frac(Seed * 4.3f));
+		return;
+	}
+	const bool bWasRun = Current.Contains(TEXT("Run"));
+	const FBKWalk& Use = Speed > (bWasRun ? 190.0f : 225.0f) ? BKPick(BKRuns, Seed) : Speed > 105.0f ? BKPick(BKHurry, Seed) : BKPick(BKWalks, Seed);
+	Want(Use.Name, FMath::Clamp(Speed / Use.Speed, 0.55f, 2.1f));
 }
 
 void UBKAnim::Want(const TCHAR* Name, float Rate)
@@ -665,9 +869,30 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 	{
 		Want(TEXT("Unarmed/MM_Idle"), 1.0f);
 	}
+	else if (Rig == EBKRig::Zombie && Clip(BKWalks[0].Name) && !(bAir && World.Z < -260.0f))
+	{
+		Roam(Speed);
+	}
 	else if (bAir && World.Z < -260.0f)
 	{
 		Want(bLong ? TEXT("Rifle/Jump/MM_Rifle_Jump_Fall_Loop") : TEXT("Unarmed/Jump/MM_Fall_Loop"), 1.0f);
+	}
+	else if (Speed < 14.0f && bCivil)
+	{
+		Want(bScared && Clip(TEXT("Human/Scared01")) ? TEXT("Human/Scared01") : TEXT("Unarmed/MM_Idle"), bScared ? 0.35f : 1.0f);
+	}
+	else if (bCivil && Clip(BKFlee[0].Name))
+	{
+		Mixing = 0.28f;
+		const FBKWalk& Use = Speed > (Current.Contains(TEXT("Run")) ? 210.0f : 240.0f) ? BKPick(BKFlee, Seed) : BKPick(BKStroll, Seed);
+		Want(Use.Name, FMath::Clamp(FMath::Pow(Speed / Use.Speed, 0.85f), 0.6f, 1.6f));
+	}
+	else if (Local.X > 0.82 * World.Size2D() && !bCrouch && Speed > (Current.Contains(TEXT("Human/")) ? 455.0f : 490.0f) && Clip(BKSprints[0].Name))
+	{
+		// a real sprint: long steps instead of a quick jog
+		Mixing = 0.28f;
+		const FBKWalk& Use = BKPick(BKSprints, Seed);
+		Want(Use.Name, FMath::Clamp(FMath::Pow(Speed / Use.Speed, 0.72f), 0.8f, 1.42f));
 	}
 	else if (Speed < 14.0f)
 	{
@@ -686,7 +911,7 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 		float Rate = 1.0f;
 		if (UAnimSequence* Sequence = Clip(*Name))
 		{
-			Rate = FMath::Clamp(Speed / FMath::Max(40.0f, BKClipSpeed(Sequence)), 0.55f, 1.7f);
+			Rate = FMath::Clamp(FMath::Pow(Speed / FMath::Max(40.0f, BKClipSpeed(Sequence)), 0.9f), 0.55f, 1.5f);
 		}
 		Want(*Name, Rate);
 	}
@@ -696,7 +921,7 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 	{
 		FBKLayer& Layer = Frame.Base[i];
 		const bool bNewest = i == Frame.Base.Num() - 1;
-		Layer.Weight = FMath::Clamp(Layer.Weight + (bNewest ? DT : -DT) / 0.2f, 0.0f, 1.0f);
+		Layer.Weight = FMath::Clamp(Layer.Weight + (bNewest ? DT : -DT) / Mixing, 0.0f, 1.0f);
 		if (Layer.Clip)
 		{
 			Layer.Time = FMath::Fmod(Layer.Time + DT * Layer.Rate, FMath::Max(0.01f, Layer.Clip->GetPlayLength()));
@@ -739,18 +964,47 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 		{
 			Frame.Hold.Time = FMath::Fmod(Frame.Hold.Time + DT, Frame.Hold.Clip->GetPlayLength());
 		}
-		const bool bRun = Speed > 480.0f && !bAim;
-		Frame.HoldAlpha = FMath::FInterpTo(Frame.HoldAlpha, Stance == 0 ? 0.0f : bRun ? 0.15f : bAim ? 1.0f : 0.8f, DT, 9.0f);
+		const bool bRun = Speed > 430.0f && !bAim;
+		Frame.HoldAlpha = FMath::FInterpTo(Frame.HoldAlpha, Stance == 0 ? 0.0f : bRun ? 0.12f : bAim ? 1.0f : 0.4f, DT, 7.0f);
+		Frame.Shoulder = FMath::FInterpTo(Frame.Shoulder, bAim && Stance ? 1.0f : 0.0f, DT, bAim ? 11.0f : 5.0f);
+		Frame.Run = FMath::FInterpTo(Frame.Run, bRun ? 1.0f : 0.0f, DT, 6.0f);
+		Frame.Stride = Frame.Base.Num() && Frame.Base.Last().Clip ? Frame.Base.Last().Time / FMath::Max(0.01f, Frame.Base.Last().Clip->GetPlayLength()) * UE_TWO_PI : 0.0f;
+		Frame.Rear = Rear;
+		Frame.Magazine = Magazine;
+		Frame.Butt = Butt;
+		if (Frame.Load >= 0.0f)
+		{
+			Frame.Load += DT * LoadRate;
+			if (Frame.Load >= 1.0f)
+			{
+				Frame.Load = -1.0f;
+			}
+		}
 		Frame.Pitch = FMath::FInterpTo(Frame.Pitch, FMath::Clamp(AimPitch, -65.0f, 65.0f) * (bRun ? 0.25f : 1.0f), DT, 14.0f);
 		Frame.Yaw = FMath::FInterpTo(Frame.Yaw, FMath::Clamp(AimYaw, -60.0f, 60.0f), DT, 12.0f);
 		Frame.Left = LeftHand(Stance == 2, Guard);
 		Frame.Guard = Guard;
 		Frame.bPistol = Stance == 2;
-		Frame.LeftAlpha = FMath::FInterpTo(Frame.LeftAlpha, Stance == 0 || bAir ? 0.0f : 1.0f, DT, 9.0f);
+		Frame.bShells = bShells;
+		Frame.LeftAlpha = FMath::FInterpTo(Frame.LeftAlpha, Stance == 0 ? 0.0f : 1.0f, DT, 9.0f);
 	}
 	else if (Rig == EBKRig::Zombie)
 	{
 		Frame.Reach = FMath::FInterpTo(Frame.Reach, bReach ? 1.0f : 0.0f, DT, 3.0f);
+		Frame.Yaw = FMath::FInterpTo(Frame.Yaw, FMath::Clamp(AimYaw, -70.0f, 70.0f), DT, 4.0f);
+		const float Facing = Owner ? static_cast<float>(Owner->GetActorRotation().Yaw) : 0.0f;
+		const float Turning = DT > 0.0f ? FMath::FindDeltaAngleDegrees(LastYaw, Facing) / DT : 0.0f;
+		LastYaw = Facing;
+		// leans into the turn
+		Frame.Side = FMath::FInterpTo(Frame.Side, FMath::Clamp(Turning * 0.05f * FMath::Min(1.0f, Speed / 250.0f), -11.0f, 11.0f), DT, 5.0f);
+		if (Frame.ClawTime >= 0.0f)
+		{
+			Frame.ClawTime += DT * ClawRate / 0.95f;
+			if (Frame.ClawTime >= 1.0f)
+			{
+				Frame.ClawTime = -1.0f;
+			}
+		}
 		Frame.Bend = FMath::FInterpTo(Frame.Bend, 12.0f + FMath::Frac(Seed * 2.3f) * 18.0f + (Speed > 260.0f ? 8.0f : 0.0f), DT, 3.0f);
 	}
 }

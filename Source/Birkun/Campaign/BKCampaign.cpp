@@ -22,6 +22,8 @@
 #include "Engine/DamageEvents.h"
 #include "Engine/Font.h"
 #include "BKPeople.h"
+#include "BKRail.h"
+#include "BKLife.h"
 #include "BKTest.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
@@ -176,27 +178,53 @@ namespace BK
 		return Nav && Nav->ProjectPointToNavigation(At, Point, FVector(90.0f, 90.0f, 220.0f));
 	}
 
-	void Steer(ACharacter* Who, const FVector& Target, float Stop, float Side)
+	void Glide(ACharacter* Who, bool bWant)
+	{
+		UCharacterMovementComponent* Move = Who->GetCharacterMovement();
+		if (!Move || !Who->HasAuthority())
+		{
+			return;
+		}
+		if (bWant && Move->MovementMode == MOVE_Walking)
+		{
+			Move->bSweepWhileNavWalking = false;
+			Move->SetMovementMode(MOVE_NavWalking);
+		}
+		else if (!bWant && Move->MovementMode == MOVE_NavWalking)
+		{
+			Move->SetMovementMode(MOVE_Walking);
+		}
+	}
+
+	FVector Around(const ACharacter* Who, const FVector& Target, float Stop, float Side)
 	{
 		FVector Way = Target - Who->GetActorLocation();
 		Way.Z = 0.0;
 		if (Way.Size() < Stop)
 		{
-			return;
+			return FVector::ZeroVector;
 		}
 		Way.Normalize();
-		const FVector From = Who->GetActorLocation();
+		const FVector From = Who->GetActorLocation() - FVector(0, 0, 18);
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSteer), false, Who);
-		for (const float Turn : { 0.0f, 35.0f * Side, -35.0f * Side, 75.0f * Side, 115.0f * Side })
+		for (const float Turn : { 0.0f, 32.0f * Side, -32.0f * Side, 68.0f * Side, -68.0f * Side, 105.0f * Side })
 		{
 			const FVector Try = Way.RotateAngleAxis(Turn, FVector::UpVector);
-			if (!Who->GetWorld()->SweepTestByChannel(From, From + Try * 150.0f, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(26.0f), Params))
+			if (!Who->GetWorld()->SweepTestByChannel(From, From + Try * 170.0f, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(28.0f), Params))
 			{
-				Who->AddMovementInput(Try);
-				return;
+				return Try;
 			}
 		}
-		Who->AddMovementInput(-Way);
+		return -Way;
+	}
+
+	void Steer(ACharacter* Who, const FVector& Target, float Stop, float Side)
+	{
+		const FVector Way = Around(Who, Target, Stop, Side);
+		if (!Way.IsZero())
+		{
+			Who->AddMovementInput(Way);
+		}
 	}
 }
 
@@ -205,7 +233,6 @@ namespace BK
 ABKInfected::ABKInfected()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	PrimaryActorTick.TickInterval = 0.06f;
 
 	static ConstructorHelpers::FObjectFinder<USkeletalMesh> MeshAsset(BK::MannyPath);
 
@@ -220,11 +247,16 @@ ABKInfected::ABKInfected()
 	bUseControllerRotationYaw = false;
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->bOrientRotationToMovement = true;
-	Move->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+	Move->RotationRate = FRotator(0.0f, 330.0f, 0.0f);
 	Move->bRequestedMoveUseAcceleration = true;
 	Move->bUseRVOAvoidance = true;
-	Move->AvoidanceConsiderationRadius = 160.0f;
-	Move->MaxWalkSpeed = 460.0f;
+	Move->AvoidanceConsiderationRadius = 170.0f;
+	Move->MaxWalkSpeed = 80.0f;
+	Move->MaxAcceleration = 900.0f;
+	Move->BrakingDecelerationWalking = 700.0f;
+	Move->MaxStepHeight = 48.0f;
+	Move->SetWalkableFloorAngle(52.0f);
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);		// bullets look at the bones themselves, physics wakes up at death
 
 	AIControllerClass = AAIController::StaticClass();
 	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
@@ -239,6 +271,7 @@ void ABKInfected::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 	DOREPLIFETIME(ABKInfected, Birth);
 	DOREPLIFETIME(ABKInfected, End);
 	DOREPLIFETIME(ABKInfected, bReach);
+	DOREPLIFETIME(ABKInfected, bRisen);
 }
 
 void ABKInfected::EndPlay(const EEndPlayReason::Type Why)
@@ -257,9 +290,18 @@ void ABKInfected::BeginPlay()
 	{
 		Director->Enlist(this);
 	}
+	if (IsLying())
+	{
+		Lay();
+	}
 	NextThink = GetWorld()->GetTimeSeconds() + FMath::FRandRange(0.0f, 0.4f);
 	NextGrowl = GetWorld()->GetTimeSeconds() + FMath::FRandRange(1.0f, 9.0f);
 	Way = FMath::RandBool() ? 1.0f : -1.0f;
+	Slot = FMath::FRandRange(-80.0f, 80.0f);
+	StuckAt = GetWorld()->GetTimeSeconds() + 1.0;
+	GetMesh()->bEnableUpdateRateOptimizations = true;
+	bFlank = FMath::FRand() < 0.55f;
+	NextGoal = GetWorld()->GetTimeSeconds() + FMath::FRandRange(0.0f, 3.0f);
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
 		Body->Rig = EBKRig::Zombie;
@@ -271,6 +313,9 @@ void ABKInfected::Setup(EBKInfectedType InType, bool bInHunting)
 	Birth.Type = InType;
 	Birth.Seed = FMath::RandRange(1, MAX_int32 - 1);
 	bHunting = bInHunting || InType != EBKInfectedType::Common;
+	SeenAt = GetWorld()->GetTimeSeconds() + 25.0;
+	const float Luck = FMath::FRand();
+	Birth.Gait = InType == EBKInfectedType::Runner ? 2 : InType == EBKInfectedType::Strong ? 1 : bInHunting ? (Luck < 0.18f ? 0 : Luck < 0.55f ? 1 : 2) : (Luck < 0.42f ? 0 : Luck < 0.78f ? 1 : 2);
 	switch (InType)
 	{
 	case EBKInfectedType::Common:
@@ -293,6 +338,27 @@ void ABKInfected::Setup(EBKInfectedType InType, bool bInHunting)
 	OnRep_Birth();
 }
 
+void ABKInfected::Born(int32 Seed, uint8 Gait)
+{
+	if (Seed > 0)
+	{
+		Birth.Seed = Seed;
+	}
+	Birth.Gait = Gait;
+	Birth.Lies = 0;
+	OnRep_Birth();
+}
+
+/** Somebody bitten stands up: the same face and clothes */
+void ABKInfected::Turned(int32 Seed)
+{
+	Setup(EBKInfectedType::Common, true);
+	Birth.Seed = Seed;
+	Birth.Gait = 2;
+	Birth.Lies = static_cast<uint8>(FMath::RandRange(1, 3));
+	OnRep_Birth();
+}
+
 /** The same person grows from the same number on every machine */
 void ABKInfected::OnRep_Birth()
 {
@@ -301,19 +367,18 @@ void ABKInfected::OnRep_Birth()
 		return;
 	}
 	FRandomStream Dice(Birth.Seed);
-	UCharacterMovementComponent* Move = GetCharacterMovement();
 	switch (Birth.Type)
 	{
 	case EBKInfectedType::Common:
-		Move->MaxWalkSpeed = Dice.FRandRange(400.0f, 540.0f);
+		HuntSpeed = Birth.Gait == 0 ? Dice.FRandRange(135.0f, 190.0f) : Birth.Gait == 1 ? Dice.FRandRange(300.0f, 400.0f) : Dice.FRandRange(430.0f, 560.0f);
 		SetActorScale3D(FVector(Dice.FRandRange(0.94f, 1.04f)));
 		break;
 	case EBKInfectedType::Runner:
-		Move->MaxWalkSpeed = Dice.FRandRange(600.0f, 670.0f);
+		HuntSpeed = Dice.FRandRange(610.0f, 680.0f);
 		SetActorScale3D(FVector(Dice.FRandRange(0.95f, 1.02f)));
 		break;
 	case EBKInfectedType::Strong:
-		Move->MaxWalkSpeed = 430.0f;
+		HuntSpeed = 430.0f;
 		SetActorScale3D(FVector(1.07f, 1.07f, 1.05f));
 		break;
 	}
@@ -334,7 +399,14 @@ void ABKInfected::OnRep_Birth()
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
 		Body->Rig = EBKRig::Zombie;
+		Body->Seed = 0.1f + 9.7f * FMath::Frac(Birth.Seed * 0.00017);
+		StrollSpeed = UBKAnim::Shamble(Body->Seed);
+		if (IsLying())
+		{
+			Lay();
+		}
 	}
+	GetCharacterMovement()->MaxWalkSpeed = bHunting ? HuntSpeed : StrollSpeed;
 }
 
 void ABKInfected::Tick(float DeltaSeconds)
@@ -343,36 +415,75 @@ void ABKInfected::Tick(float DeltaSeconds)
 
 	if (End.bDead)
 	{
-		if (!bPool && bFallen && GetWorld()->GetTimeSeconds() > PoolAt)
+		if (!bPool && bCarried && GetWorld()->GetTimeSeconds() > PoolAt + 1.4)
 		{
 			bPool = true;
-			SetActorTickEnabled(false);
+		}
+		if (!bPool && bFallen && !bCarried && GetWorld()->GetTimeSeconds() > PoolAt)
+		{
+			bPool = true;
 			ABKFx::Pool(GetWorld(), GetMesh()->GetBoneLocation(End.bHead ? FName("head") : FName("spine_03")), FMath::FRandRange(55.0f, 95.0f), 90.0f);
+		}
+		if (bPool && GetWorld()->GetTimeSeconds() > PoolAt + 2.6)
+		{
+			// lies still: costs nothing any more
+			SetActorTickEnabled(false);
+			GetMesh()->PutAllRigidBodiesToSleep();
+			GetMesh()->bNoSkeletonUpdate = true;
+			GetMesh()->SetComponentTickEnabled(false);
+			GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			TArray<USceneComponent*> Kids;
+			GetMesh()->GetChildrenComponents(true, Kids);
+			for (USceneComponent* It : Kids)
+			{
+				It->SetComponentTickEnabled(false);
+			}
 		}
 		return;
 	}
 
 	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now >= NextCare)
+	{
+		NextCare = Now + FMath::FRandRange(0.35f, 0.6f);
+		Care();
+	}
 
 	UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance());
 	if (HasAuthority())
 	{
-		bReach = bHunting && Target.IsValid() && FVector::DistSquared(Target->GetActorLocation(), GetActorLocation()) < FMath::Square(1100.0f);
+		bReach = bHunting && Target.IsValid() && FVector::DistSquared(Target->GetActorLocation(), GetActorLocation()) < FMath::Square(900.0f);
 	}
 	if (Body)
 	{
 		Body->bReach = bReach;
+		Body->AimYaw = Face.IsZero() ? 0.0f : -static_cast<float>(FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, (Face - GetActorLocation()).Rotation().Yaw));
+	}
+	if (IsLying())
+	{
+		if (HasAuthority() && Now >= NextThink)
+		{
+			NextThink = Now + 0.25;
+			const ABKHero* Near = BK::Closest(this, GetActorLocation(), false);
+			if (bHunting || (Near && FVector::DistSquared(Near->GetActorLocation(), GetActorLocation()) < FMath::Square(420.0f + 60.0f * FMath::Abs(Slot) / 10.0f)))
+			{
+				MulticastRise(0);
+				bHunting = true;
+				SeenAt = Now + 10.0;
+			}
+		}
+		return;
 	}
 	if (Now >= NextGrowl)
 	{
 		const bool bAngry = bHunting || bReach;
 		NextGrowl = Now + (bAngry ? FMath::FRandRange(2.5f, 7.0f) : FMath::FRandRange(6.0f, 16.0f));
-		static const TCHAR* const Voices[4] = { TEXT("GrowlA"), TEXT("GrowlB"), TEXT("GrowlC"), TEXT("GrowlD") };
 		const bool bBig = Birth.Type == EBKInfectedType::Strong;
-		BKAsset::Play(this, Voices[FMath::RandRange(0, 3)], GetActorLocation() + FVector(0, 0, 60), bAngry ? 0.75f : 0.4f, bBig ? 0.74f : FMath::FRandRange(0.82f, 1.22f), bBig ? 5000.0f : 3200.0f);
+		BKAsset::Play(this, bAngry && FMath::FRand() < 0.6f ? TEXT("Snarl") : TEXT("Growl"), GetActorLocation() + FVector(0, 0, 60), bAngry ? 0.75f : 0.5f, bBig ? 0.72f : FMath::FRandRange(0.84f, 1.14f), bBig ? 5000.0f : 3200.0f);
 	}
 	if (Now < StunUntil || !HasAuthority())
 	{
+		StuckAt = Now;
 		return;
 	}
 
@@ -400,10 +511,7 @@ void ABKInfected::Tick(float DeltaSeconds)
 		}
 		return;
 	}
-	if (bOffRoad && bHunting && Target.IsValid())
-	{
-		BK::Steer(this, Target->GetActorLocation(), AttackRange * 0.8f, Way);
-	}
+	Roam(Now);
 
 	if (Now >= NextThink)
 	{
@@ -417,7 +525,7 @@ void ABKInfected::Tick(float DeltaSeconds)
 		if (Delta.Size2D() < AttackRange && FMath::Abs(Delta.Z) < 220.0f)
 		{
 			// telegraph the hit so it can be dodged
-			StrikeAt = Now + 0.3;
+			StrikeAt = Now + 0.32;
 			SetActorRotation(FRotator(0.0f, Delta.Rotation().Yaw, 0.0f));
 			MulticastBlow(static_cast<uint8>(FMath::RandRange(0, 2)));
 			if (AAIController* AI = Cast<AAIController>(GetController()))
@@ -430,11 +538,11 @@ void ABKInfected::Tick(float DeltaSeconds)
 
 void ABKInfected::MulticastBlow_Implementation(uint8 Which)
 {
-	static const TCHAR* const Blows[3] = { TEXT("Unarmed/Attack/MM_Attack_01"), TEXT("Unarmed/Attack/MM_Attack_02"), TEXT("Unarmed/Attack/MM_Attack_03") };
 	UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance());
 	if (Body && !End.bDead)
 	{
-		Body->Play(Blows[Which % 3], Birth.Type == EBKInfectedType::Strong ? 1.1f : 1.35f, true, false, 0.0f, 0.1f);
+		Body->Claw(Which % 3, Birth.Type == EBKInfectedType::Strong ? 0.95f : 1.1f);
+		BKAsset::Play(this, TEXT("Snarl"), GetActorLocation() + FVector(0, 0, 60), 0.8f, Birth.Type == EBKInfectedType::Strong ? 0.75f : FMath::FRandRange(0.9f, 1.15f), 3000.0f);
 	}
 }
 
@@ -450,6 +558,181 @@ void ABKInfected::MulticastFlinch_Implementation(FVector_NetQuantizeNormal InWay
 	}
 }
 
+void ABKInfected::Lay()
+{
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = EBKRig::Zombie;
+		Body->Play(*FString::Printf(TEXT("Zombie/Up0%d"), Birth.Lies), 0.0f, true, true, 0.0f, 0.02f);
+	}
+}
+
+void ABKInfected::MulticastRise_Implementation(uint8 Which)
+{
+	bRisen = true;
+	const bool bFell = Which > 0;
+	const FString Name = FString::Printf(TEXT("Zombie/Up0%d"), bFell ? Which : FMath::Max<int32>(1, Birth.Lies));
+	const float Rate = bFell ? 1.9f : 1.45f;
+	float Length = 3.0f;
+	if (const UAnimSequence* Clip = UBKAnim::Clip(*Name))
+	{
+		Length = Clip->GetPlayLength();
+	}
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Play(*Name, Rate, true, false, bFell ? 0.35f : 0.0f, 0.28f);
+	}
+	if (HasAuthority())
+	{
+		StunUntil = FMath::Max(StunUntil, GetWorld()->GetTimeSeconds() + (Length - (bFell ? 0.35f : 0.0f)) / Rate - 0.25);
+	}
+	if (!bFell)
+	{
+		BKAsset::Play(this, TEXT("Growl"), GetActorLocation(), 0.8f, FMath::FRandRange(0.8f, 1.0f), 2600.0f);
+	}
+}
+
+void ABKInfected::Alert()
+{
+	if (!bHunting)
+	{
+		bHunting = true;
+		bGoal = bCurious = false;
+		SeenAt = GetWorld()->GetTimeSeconds() + 8.0;
+	}
+}
+
+void ABKInfected::Hear(const FVector& At)
+{
+	if (bHunting || IsLying())
+	{
+		return;
+	}
+	// not everybody goes to the very place
+	Goal = At + FMath::VRand().GetSafeNormal2D() * FMath::FRandRange(100.0f, 700.0f);
+	Goal.Z = At.Z;
+	bGoal = bCurious = true;
+	Face = At;
+	NextGoal = GetWorld()->GetTimeSeconds() + 14.0;
+	NextThink = FMath::Min(NextThink, GetWorld()->GetTimeSeconds() + FMath::FRandRange(0.15f, 0.7f));
+}
+
+/** Far ones are cheaper: no hair, a still face, no own shadow */
+void ABKInfected::Care()
+{
+	const APlayerController* Me = GetWorld()->GetFirstPlayerController();
+	const APlayerCameraManager* Eye = Me ? Me->PlayerCameraManager.Get() : nullptr;
+	if (!Eye)
+	{
+		return;
+	}
+	const float Far = static_cast<float>(FVector::Dist(Eye->GetCameraLocation(), GetActorLocation()));
+	const bool bWant = Far > (bCheap ? 2300.0f : 2700.0f);
+	if (bWant != bCheap)
+	{
+		bCheap = bWant;
+		BKPeople::Cheap(GetMesh(), bCheap);
+	}
+	const bool bNear = Far < (bFine ? 700.0f : 560.0f);
+	if (bNear != bFine)
+	{
+		bFine = bNear;
+		BKPeople::Fine(GetMesh(), bFine);
+	}
+	GetMesh()->SetDisablePostProcessBlueprint(Far > 650.0f);	// small muscles are seen only from near
+	GetCharacterMovement()->SetComponentTickInterval(Far > 5000.0f ? 0.05f : 0.0f);
+	BK::Glide(this, Far > 1900.0f && !bOffRoad);
+	GetMesh()->VisibilityBasedAnimTickOption = Far > 1500.0f ? EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered : EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+}
+
+/** One step every frame: the way is smooth, whatever the brain thinks */
+void ABKInfected::Roam(double Now)
+{
+	const float DT = GetWorld()->GetDeltaSeconds();
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	const AActor* Prey = bHunting ? Target.Get() : nullptr;
+	const float Away = Prey ? static_cast<float>(FVector::Dist2D(Prey->GetActorLocation(), GetActorLocation())) : 1.0e6f;
+
+	float Want = bHunting ? HuntSpeed : bCurious ? FMath::Max(StrollSpeed * 1.35f, 105.0f) : StrollSpeed;
+	if (bHunting && Birth.Gait == 0 && Away < 480.0f)
+	{
+		Want *= 1.55f;	// the last steps are a throw
+	}
+	Move->MaxWalkSpeed = FMath::FInterpTo(Move->MaxWalkSpeed, Want, DT, Want > Move->MaxWalkSpeed ? 2.2f : 3.5f);
+
+	const bool bSelf = bOffRoad && (bHunting ? Prey != nullptr : bGoal);
+	if (!bSelf)
+	{
+		Step = FVector::ZeroVector;
+		if (GetVelocity().Size2D() > 25.0f || !bHunting || Away < AttackRange)
+		{
+			StuckAt = Now;
+		}
+	}
+	else
+	{
+		if (Now >= NextStep)
+		{
+			NextStep = Now + FMath::FRandRange(0.10f, 0.16f);
+			const FVector To = Prey ? Sideways(Prey, Away) : Goal;
+			Step = BK::Around(this, To, Prey ? AttackRange * 0.7f : 90.0f, Way);
+			if (!Prey && Step.IsZero())
+			{
+				bGoal = bCurious = false;
+				NextGoal = Now + FMath::FRandRange(1.5f, 6.0f);
+			}
+		}
+		if (!Step.IsZero())
+		{
+			AddMovementInput(Step);
+		}
+		if (Step.IsZero() || GetVelocity().Size2D() > FMath::Min(25.0f, Move->MaxWalkSpeed * 0.4f))
+		{
+			StuckAt = Now;
+		}
+	}
+
+	// something low is in the way: climbs over it. Something high: tries the other side
+	if (Now - StuckAt > 0.45 && Now >= NextJump)
+	{
+		NextJump = Now + 1.1;
+		StuckAt = Now;
+		const FVector Ahead = (Prey ? Prey->GetActorLocation() - GetActorLocation() : GetActorForwardVector()).GetSafeNormal2D();
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKClimb), false, this);
+		const FVector Knee = GetActorLocation() - FVector(0, 0, 45), Top = GetActorLocation() + FVector(0, 0, 62);
+		const bool bLow = GetWorld()->LineTraceTestByChannel(Knee, Knee + Ahead * 130.0f, ECC_Visibility, Params);
+		const bool bOpen = !GetWorld()->SweepTestByChannel(Top, Top + Ahead * 190.0f, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(24.0f), Params);
+		if (bLow && bOpen && bHunting && Move->IsMovingOnGround())
+		{
+			LaunchCharacter(Ahead * 330.0f + FVector(0, 0, 520.0f), true, true);
+		}
+		else
+		{
+			Way = -Way;
+			Slot = -Slot;
+			bGoal = false;
+		}
+	}
+}
+
+/** Not all in one line: some come from the sides */
+FVector ABKInfected::Sideways(const AActor* Prey, float Distance) const
+{
+	const FVector At = Prey->GetActorLocation();
+	if (!bFlank || Distance < 650.0f)
+	{
+		if (Birth.Type == EBKInfectedType::Runner && Distance > 420.0f)
+		{
+			// a runner does not let to aim
+			const FVector Side = (At - GetActorLocation()).GetSafeNormal2D().RotateAngleAxis(90.0f, FVector::UpVector);
+			return At + Side * FMath::Sin(GetWorld()->GetTimeSeconds() * 2.6 + Slot) * Distance * 0.45f;
+		}
+		return At;
+	}
+	const FVector Back = (GetActorLocation() - At).GetSafeNormal2D().RotateAngleAxis(Slot, FVector::UpVector);
+	return At + Back * FMath::Min(Distance * 0.55f, 1300.0f);
+}
+
 void ABKInfected::Think()
 {
 	ABKDirector* Director = ABKDirector::Get(this);
@@ -458,67 +741,159 @@ void ABKInfected::Think()
 	{
 		return;
 	}
+	const double Now = GetWorld()->GetTimeSeconds();
 
-	// pick the closest target
+	// the closest one, but it is better when nobody else eats him
 	AActor* Best = nullptr;
-	float BestDistance = TNumericLimits<float>::Max();
+	float BestDistance = TNumericLimits<float>::Max(), BestScore = BestDistance;
 	for (const TWeakObjectPtr<AActor>& Candidate : Director->GetTargets())
 	{
 		if (!BK::Usable(Candidate.Get()))
 		{
 			continue;
 		}
-		float Distance = FVector::Dist(Candidate->GetActorLocation(), GetActorLocation());
+		const float Distance = FVector::Dist(Candidate->GetActorLocation(), GetActorLocation());
+		float Score = Distance * (Candidate == Target ? 0.8f : 1.0f);
 		if (Candidate->IsA<ABKEcho>())
 		{
-			Distance *= 0.4f;	// noise is stronger than smell
+			Score *= 0.4f;	// noise is stronger than smell
 		}
-		if (Distance < BestDistance)
+		else if (Candidate->IsA<ABKCivil>())
+		{
+			Score *= 1.25f;
+		}
+		if (Score < BestScore)
 		{
 			Best = Candidate.Get();
 			BestDistance = Distance;
+			BestScore = Score;
 		}
 	}
 
-	if (!bHunting && Best && BestDistance < SightRange)
+	bool bSees = false;
+	if (Best && BestDistance < SightRange)
 	{
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSight), false, this);
-		Params.AddIgnoredActor(Best);
-		if (!GetWorld()->LineTraceTestByChannel(GetActorLocation() + FVector(0, 0, 60), Best->GetActorLocation() + FVector(0, 0, 50), ECC_Visibility, Params))
+		// the back sees nothing, but hears steps
+		const FVector To = Best->GetActorLocation() - GetActorLocation();
+		const bool bFront = FVector::DotProduct(To.GetSafeNormal2D(), GetActorForwardVector()) > -0.1f;
+		if (bHunting || bFront || BestDistance < (Best->GetVelocity().Size2D() > 330.0f ? 1100.0f : 380.0f))
 		{
-			bHunting = true;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(BKSight), false, this);
+			Params.AddIgnoredActor(Best);
+			bSees = !GetWorld()->LineTraceTestByChannel(GetActorLocation() + FVector(0, 0, 60), Best->GetActorLocation() + FVector(0, 0, 50), ECC_Visibility, Params);
+		}
+	}
+	if (bSees)
+	{
+		SeenAt = FMath::Max(SeenAt, Now);
+		if (!bHunting)
+		{
+			Alert();
 			Director->AlertAround(GetActorLocation(), 900.0f);
+		}
+	}
+	else if (bHunting && Now - SeenAt > 16.0 && BestDistance > 3500.0f && Birth.Type == EBKInfectedType::Common)
+	{
+		// lost him: looks around the last place
+		bHunting = false;
+		if (Best)
+		{
+			Hear(Best->GetActorLocation());
 		}
 	}
 
 	if (bHunting && Best)
 	{
 		Target = Best;
+		Face = BestDistance < 2500.0f ? Best->GetActorLocation() : FVector::ZeroVector;
 		bOffRoad = !BK::OnNav(GetWorld(), GetActorLocation()) || !BK::OnNav(GetWorld(), Best->GetActorLocation());
 		if (!bOffRoad)
 		{
-			AI->MoveToActor(Best, AttackRange * 0.55f, true, true, false);
+			// a long way is heavy to find: the far ones look for it from time to time
+			if (BestDistance > 1200.0f && Now < NextPath)
+			{
+				return;
+			}
+			NextPath = Now + FMath::FRandRange(0.7f, 1.2f) * (0.8f + BestDistance / 2600.0f);
+			bool bSent = false;
+			if (bFlank && BestDistance > 650.0f)
+			{
+				bSent = AI->MoveToLocation(Sideways(Best, BestDistance), 60.0f, false, true, true, false) != EPathFollowingRequestResult::Failed;
+			}
+			if (!bSent)
+			{
+				AI->MoveToActor(Best, AttackRange * 0.55f, true, true, false);
+			}
 		}
 		else if (AI->GetMoveStatus() != EPathFollowingStatus::Idle)
 		{
 			AI->StopMovement();
 		}
-		if (GetVelocity().Size2D() < 25.0f && FMath::FRand() < 0.3f)
-		{
-			Way = -Way;
-		}
+		return;
 	}
-	else if (GetVelocity().IsNearlyZero() && FMath::FRand() < 0.12f)
+
+	// nobody around: walks through the streets, often after somebody else
+	if (!bCurious)
 	{
-		// wander slowly
-		FNavLocation Point;
-		if (UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()))
+		Face = FVector::ZeroVector;
+	}
+	if (bGoal && Now < NextGoal)
+	{
+		if (bOffRoad)
 		{
-			if (Nav->GetRandomReachablePointInRadius(GetActorLocation(), 700.0f, Point))
+			return;
+		}
+		if (AI->GetMoveStatus() != EPathFollowingStatus::Idle)
+		{
+			return;
+		}
+		if (bCurious && FVector::Dist2D(Goal, GetActorLocation()) > 250.0f)
+		{
+			AI->MoveToLocation(Goal, 80.0f, false, true, true, false);
+			return;
+		}
+		bGoal = bCurious = false;
+		NextGoal = Now + FMath::FRandRange(1.0f, 6.0f);
+		return;
+	}
+	if (Now < NextGoal)
+	{
+		return;
+	}
+	bCurious = false;
+	bOffRoad = !BK::OnNav(GetWorld(), GetActorLocation());
+	FVector To = GetActorLocation() + FRotator(0.0f, GetActorRotation().Yaw + FMath::FRandRange(-75.0f, 75.0f), 0.0f).Vector() * FMath::FRandRange(600.0f, 1900.0f);
+	if (FMath::FRand() < 0.6f)
+	{
+		for (const ABKInfected* It : Director->GetInfected())
+		{
+			FVector Same;
+			if (It != this && IsValid(It) && FVector::DistSquared(It->GetActorLocation(), GetActorLocation()) < FMath::Square(1300.0f) && It->Going(Same))
 			{
-				AI->MoveToLocation(Point.Location, 50.0f);
+				To = Same + FMath::VRand().GetSafeNormal2D() * 260.0f;
+				break;
 			}
 		}
+	}
+	NextGoal = Now + FMath::FRandRange(9.0f, 22.0f);
+	if (!bOffRoad)
+	{
+		FNavLocation Point;
+		const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+		if (Nav && Nav->ProjectPointToNavigation(To, Point, FVector(400.0f, 400.0f, 300.0f)))
+		{
+			Goal = Point.Location;
+			bGoal = AI->MoveToLocation(Goal, 60.0f, false, true, true, false) != EPathFollowingRequestResult::Failed;
+		}
+		if (!bGoal)
+		{
+			NextGoal = Now + 1.0;
+		}
+	}
+	else
+	{
+		Goal = To;
+		bGoal = true;
 	}
 }
 
@@ -575,8 +950,14 @@ void ABKInfected::Knock(const FVector& Velocity, float Seconds, float Damage, AA
 	}
 	const bool bHeavy = Birth.Type == EBKInfectedType::Strong;
 	Stun(bHeavy ? Seconds * 0.6f : Seconds);
+	const bool bWasDown = IsLying();
 	LaunchCharacter(bHeavy ? Velocity * 0.6f : Velocity, true, true);
-	bHunting = true;
+	Alert();
+	if (!bHeavy && (Seconds > 1.4f || bWasDown) && HP > Damage)
+	{
+		// down on the ground and up again
+		MulticastRise(bWasDown ? 0 : static_cast<uint8>(FMath::RandRange(1, 2)));
+	}
 	if (Damage > 0.0f)
 	{
 		UGameplayStatics::ApplyDamage(this, Damage, nullptr, Causer, nullptr);
@@ -596,7 +977,7 @@ float ABKInfected::TakeDamage(float Damage, FDamageEvent const& DamageEvent, ACo
 	}
 
 	HP -= Damage;
-	bHunting = true;
+	Alert();
 	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
 		Director->AlertAround(GetActorLocation(), 1500.0f);
@@ -673,11 +1054,25 @@ void ABKInfected::Fall()
 	GetCharacterMovement()->DisableMovement();
 	SetReplicateMovement(false);
 	BKPeople::Rest(GetMesh());
+	if (USceneComponent* Floor = ABKTrain::FloorOf(this, GetActorLocation()))
+	{
+		// in a train the body falls as an actor and rides with the floor: a free body would be left behind
+		bCarried = true;
+		AttachToComponent(Floor, FAttachmentTransformRules::KeepWorldTransform);
+		GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+		{
+			const bool bBack = FVector::DotProduct(FVector(End.Impulse), GetActorForwardVector()) < 0.0;
+			static const TCHAR* const Fronts[3] = { TEXT("Death/MM_Death_Front_01"), TEXT("Death/MM_Death_Front_02"), TEXT("Death/MM_Death_Front_03") };
+			Body->Play(bBack ? TEXT("Death/MM_Death_Back_01") : Fronts[FMath::RandHelper(3)], 1.15f, true, true);
+		}
+		return;
+	}
 	GetMesh()->SetCollisionProfileName(FName("Ragdoll"));
 	GetMesh()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	GetMesh()->SetSimulatePhysics(true);
-	GetMesh()->SetPhysicsLinearVelocity(Moved * 0.7f);
-	GetMesh()->AddImpulse(End.Impulse, End.bHead ? FName("head") : FName("spine_03"));
+	GetMesh()->SetPhysicsLinearVelocity(Moved * 0.45f);
+	GetMesh()->AddImpulse(FVector(End.Impulse) * 0.45f, End.bHead ? FName("head") : FName("spine_03"));		// falls where it stood
 }
 
 // ---------------------------------------------------------------- Friend
@@ -696,6 +1091,8 @@ ABKFriend::ABKFriend()
 		GetMesh()->SetSkeletalMeshAsset(MeshAsset.Object);
 	}
 	GetMesh()->SetAnimInstanceClass(UBKAnim::StaticClass());
+
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
 	Gun = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Gun"));
 	Gun->SetupAttachment(GetMesh(), FName("HandGrip_R"));
@@ -740,7 +1137,6 @@ void ABKFriend::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetim
 void ABKFriend::BeginPlay()
 {
 	Super::BeginPlay();
-	NextSkill = GetWorld()->GetTimeSeconds() + FMath::FRandRange(8.0f, 14.0f);
 	if (ABKDirector* Director = ABKDirector::Get(this))
 	{
 		Director->Enlist(this);
@@ -823,14 +1219,13 @@ void ABKFriend::Suit()
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
 		Body->Rig = EBKRig::Person;
-		Body->Stance = 1;
-		Body->Guard = Spec.Guard;
+		FBKGun::Fit(Body, &Spec);
 	}
 }
 
 FString ABKFriend::GetFriendName() const
 {
-	return BKStory::Word(FString::Printf(TEXT("Герой %d"), static_cast<int32>(Who) + 1), TEXT("Друг"));
+	return BKStory::Word(FString::Printf(TEXT("Герой %d"), static_cast<int32>(Who) + 1), FString::Printf(TEXT("Player %d"), static_cast<int32>(Who) + 2));
 }
 
 FLinearColor ABKFriend::GetFriendColor() const
@@ -871,7 +1266,8 @@ void ABKFriend::Tick(float DeltaSeconds)
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
 		const bool bBusy = IsValid(Enemy) && !Enemy->IsDead();
-		Body->bAim = bBusy || Now < LastShot + 1.2;
+		const bool bNear = bBusy && FVector::DistSquared(Enemy->GetActorLocation(), GetActorLocation()) < FMath::Square(ShotRange * 0.85f);
+		Body->bAim = bNear || Now < LastShot + 0.9;		// otherwise the gun is lowered
 		if (bBusy)
 		{
 			const FVector Look = Enemy->GetActorLocation() - GetActorLocation();
@@ -936,9 +1332,10 @@ void ABKFriend::Tick(float DeltaSeconds)
 			Shoot();
 		}
 	}
-	if (Now >= NextSkill)
+	// catches his breath when nobody bites
+	if (HP < MaxHP && !IsValid(Enemy) && Now > HurtAt + 9.0)
 	{
-		UseSkill();
+		HP = FMath::Min(MaxHP, HP + 16.0f * DeltaSeconds);
 	}
 }
 
@@ -1010,6 +1407,34 @@ void ABKFriend::Think()
 		return;
 	}
 	const float Away = FVector::Dist(Hero->GetActorLocation(), GetActorLocation());
+
+	// the player took a lift or climbed to another floor: they come after him
+	const UCharacterMovementComponent* Legs = Hero->GetCharacterMovement();
+	const double Moment = GetWorld()->GetTimeSeconds();
+	const bool bStands = Legs && Legs->IsMovingOnGround() && FMath::Abs(Hero->GetVelocity().Z) < 30.0;
+	if (FMath::Abs(Hero->GetActorLocation().Z - GetActorLocation().Z) < 280.0 || !bStands)
+	{
+		ApartAt = Moment;
+	}
+	else if (Moment - ApartAt > (AI->GetMoveStatus() == EPathFollowingStatus::Moving ? 11.0 : 4.5))
+	{
+		for (int32 i = 0; i < 8; ++i)
+		{
+			const FVector Side = FRotator(0.0f, Hero->GetActorRotation().Yaw + 180.0f + (i % 2 ? 1.0f : -1.0f) * 32.0f * ((i + 1) / 2) + 14.0f * static_cast<int32>(Who), 0.0f).Vector();
+			const FVector Spot = Hero->GetActorLocation() + Side * (170.0f + 35.0f * static_cast<int32>(Who));
+			FHitResult Floor;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(BKFriendFloor), false, this);
+			Params.AddIgnoredActor(Hero);
+			if (!GetWorld()->LineTraceTestByChannel(Hero->GetActorLocation(), Spot, ECC_Visibility, Params)
+				&& GetWorld()->LineTraceSingleByChannel(Floor, Spot, Spot - FVector(0, 0, 190), ECC_Pawn, Params) && Floor.ImpactNormal.Z > 0.7f
+				&& TeleportTo(Floor.ImpactPoint + FVector(0, 0, 96), Hero->GetActorRotation()))
+			{
+				ApartAt = Moment;
+				AI->StopMovement();
+				break;
+			}
+		}
+	}
 	GetCharacterMovement()->MaxWalkSpeed = FMath::GetMappedRangeValueClamped(FVector2D(420.0, 1100.0), FVector2D(330.0, 690.0), Away);
 	bOffRoad = !BK::OnNav(GetWorld(), GetActorLocation()) || !BK::OnNav(GetWorld(), Hero->GetActorLocation());
 	if (bOffRoad)
@@ -1127,7 +1552,7 @@ void ABKFriend::MulticastShot_Implementation(FVector_NetQuantize At, bool bHit, 
 		Body->Flinch(-GetActorForwardVector(), 3.0f);
 		if (bReload)
 		{
-			Body->Play(TEXT("Rifle/MM_Rifle_Reload"), 1.0f);
+			Body->Load(2.1f);
 		}
 	}
 	if (bReload)
@@ -1136,7 +1561,7 @@ void ABKFriend::MulticastShot_Implementation(FVector_NetQuantize At, bool bHit, 
 	}
 	Flash->SetVisibility(true);
 	FlashOff = LastShot + 0.05;
-	BKAsset::Play(this, *(FString(TEXT("Shot")) + Spec.Sound), Muzzle, 0.4f, FMath::FRandRange(0.94f, 1.06f), 9000.0f);
+	BKAsset::Play(this, *(FString(TEXT("Far")) + Spec.Sound), Muzzle, 0.6f, FMath::FRandRange(0.94f, 1.06f), 14000.0f);
 }
 
 void ABKFriend::MulticastFlinch_Implementation(FVector_NetQuantizeNormal InWay, uint8 Force)
@@ -1144,95 +1569,6 @@ void ABKFriend::MulticastFlinch_Implementation(FVector_NetQuantizeNormal InWay, 
 	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
 	{
 		Body->Flinch(InWay, Force);
-	}
-}
-
-void ABKFriend::UseSkill()
-{
-	ABKDirector* Director = ABKDirector::Get(this);
-	const double Now = GetWorld()->GetTimeSeconds();
-	NextSkill = Now + 1.0;	// check again soon if the skill is not needed now
-	if (!Director)
-	{
-		return;
-	}
-	const TArray<ABKInfected*> Crowd = Director->GetInfected();	// a copy: a knock can kill
-	int32 Near = 0;
-	const float Radius = Who == EBKFriend::Amirbek ? 480.0f : 1300.0f;
-	for (ABKInfected* It : Crowd)
-	{
-		if (IsValid(It) && !It->IsDead() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < Radius)
-		{
-			++Near;
-		}
-	}
-
-	switch (Who)
-	{
-	case EBKFriend::Skripach:
-	{
-		// "String": the melody heals everyone around
-		bool bNeeded = false;
-		for (const ABKHero* It : Director->GetHeroes())
-		{
-			bNeeded |= IsValid(It) && It->IsUp() && It->GetHPPercent() < 0.75f;
-		}
-		for (ABKFriend* It : Director->GetFriends())
-		{
-			bNeeded |= IsValid(It) && !It->IsDown() && It->GetHPPercent() < 0.6f;
-		}
-		if (bNeeded)
-		{
-			for (ABKHero* It : Director->GetHeroes())
-			{
-				if (IsValid(It))
-				{
-					It->Heal(110.0f);
-				}
-			}
-			for (ABKFriend* It : Director->GetFriends())
-			{
-				if (IsValid(It))
-				{
-					It->Heal(80.0f);
-				}
-			}
-			NextSkill = Now + 22.0;
-		}
-		break;
-	}
-	case EBKFriend::Aiti:
-		// "Hack": car alarms confuse the crowd
-		if (Near >= 5)
-		{
-			for (ABKInfected* It : Crowd)
-			{
-				if (IsValid(It) && !It->IsDead() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < Radius)
-				{
-					It->Stun(It->GetInfectedType() == EBKInfectedType::Strong ? 1.6f : 3.0f);
-				}
-			}
-			NextSkill = Now + 26.0;
-		}
-		break;
-	case EBKFriend::Amirbek:
-		// "Bass": the saxophone throws the crowd back
-		if (Near >= 2)
-		{
-			for (ABKInfected* It : Crowd)
-			{
-				if (IsValid(It) && !It->IsDead() && FVector::Dist(It->GetActorLocation(), GetActorLocation()) < Radius)
-				{
-					It->Knock((It->GetActorLocation() - GetActorLocation()).GetSafeNormal2D() * 1100.0f + FVector(0, 0, 300), 1.6f, 25.0f, this);
-				}
-			}
-			NextSkill = Now + 14.0;
-		}
-		break;
-	case EBKFriend::Kamronbek:
-		// "Foresight" is always on: the HUD marks special infected
-		NextSkill = Now + 60.0;
-		break;
 	}
 }
 
@@ -1244,6 +1580,7 @@ float ABKFriend::TakeDamage(float Damage, FDamageEvent const& DamageEvent, ACont
 		return 0.0f;
 	}
 	HP -= Damage;
+	HurtAt = GetWorld()->GetTimeSeconds();
 	MulticastFlinch((GetActorLocation() - DamageCauser->GetActorLocation()).GetSafeNormal(), 14);
 	if (HP <= 0.0f)
 	{
