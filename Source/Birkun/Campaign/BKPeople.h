@@ -48,6 +48,9 @@ namespace BKPeople
 	void Fine(USkeletalMeshComponent* Body, bool bFine);
 	void Rest(USkeletalMeshComponent* Body);
 
+	/** Camouflage and everything a soldier wears: a helmet, a vest, a pack. After Dress */
+	void Uniform(USkeletalMeshComponent* Body, uint8 Kind, int32 Seed);
+
 	/** Hangs a thing on the right hand, for any of the skeletons */
 	void Give(USceneComponent* Thing, USkeletalMeshComponent* Body);
 }

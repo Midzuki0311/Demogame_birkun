@@ -66,6 +66,9 @@ struct FBKFrame
 	float Real = 0.0f;
 	int32 Claw = 0;
 	float ClawTime = -1.0f;
+	float Sip = 0.0f;						// the right hand goes to the mouth, 0..1
+	float Raise = 0.0f;						// the right hand shows something in front of the chest
+	float Nod = 0.0f;						// the head falls, degrees
 };
 
 UCLASS(Transient)
@@ -113,6 +116,9 @@ public:
 	bool bAim = false;
 	bool bCivil = false;		// an ordinary man: own walk, no gun
 	bool bScared = false;
+	float Sip = 0.0f;
+	float Raise = 0.0f;
+	float Nod = 0.0f;
 	float AimPitch = 0.0f;
 	float AimYaw = 0.0f;
 	bool bCrouch = false;

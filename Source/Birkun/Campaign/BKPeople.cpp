@@ -377,6 +377,83 @@ namespace BKPeople
 		return true;
 	}
 
+	/** Things are made in the place where they are on the standing body, so every one only needs its bone */
+	static void Hang(USkeletalMeshComponent* Body, const USkeletalMesh* Model, const TCHAR* Name, const FName& Bone, float Cull)
+	{
+		UStaticMesh* Mesh = Get<UStaticMesh>(FString(TEXT("/Game/Birkun/Army/SM_AR_")) + Name);
+		if (!Mesh || !Model)
+		{
+			return;
+		}
+		UStaticMeshComponent* New = NewObject<UStaticMeshComponent>(Body->GetOwner());
+		New->SetStaticMesh(Mesh);
+		New->SetupAttachment(Body, Bone);
+		New->SetRelativeTransform(Rest(Model, Bone).Inverse());
+		Same(New, Body);
+		New->SetCullDistance(Cull);
+		New->RegisterComponent();
+	}
+
+	void Uniform(USkeletalMeshComponent* Body, uint8 Kind, int32 Seed)
+	{
+		UMaterialInterface* Cloth = Get<UMaterialInterface>(TEXT("/Game/Birkun/Army/M_AR_Camo"));
+		TInlineComponentArray<USkeletalMeshComponent*> Kids(Body->GetOwner());
+		for (USkeletalMeshComponent* It : Kids)
+		{
+			const USkeletalMesh* Mesh = It->ComponentHasTag(Part) ? It->GetSkeletalMeshAsset() : nullptr;
+			if (!Mesh)
+			{
+				continue;
+			}
+			const FString Name = Mesh->GetName();
+			const bool bTop = Name.Contains(TEXT("crewneck")) || Name.Contains(TEXT("buttonDown"));
+			if (Cloth && (bTop || Name.Contains(TEXT("jeans"))))
+			{
+				for (int32 i = 0; i < It->GetNumMaterials(); ++i)
+				{
+					const FString Slot = It->GetMaterialSlotNames()[i].ToString();
+					if (Slot.Contains(TEXT("Belt")) || Slot.Contains(TEXT("Body")) || Slot.Contains(TEXT("lambert")))
+					{
+						continue;
+					}
+					UTexture* Folds = nullptr;
+					const UMaterialInterface* Was = It->GetMaterial(i);
+					for (const TCHAR* Word : { TEXT("Normal"), TEXT("NormalMap"), TEXT("A_Normal"), TEXT("normal") })
+					{
+						if (Was && !Folds)
+						{
+							Was->GetTextureParameterValue(FHashedMaterialParameterInfo(FName(Word)), Folds);
+						}
+					}
+					if (UMaterialInstanceDynamic* M = It->CreateDynamicMaterialInstance(i, Cloth))
+					{
+						if (Folds)
+						{
+							M->SetTextureParameterValue(TEXT("Folds"), Folds);
+						}
+						M->SetScalarParameterValue(TEXT("Shift"), (Seed % 17) * 0.13f);
+						M->SetScalarParameterValue(TEXT("Dirt"), 0.2f + 0.05f * (Seed % 7));
+					}
+				}
+			}
+		}
+		const USkeletalMesh* Bones = Body->GetSkeletalMeshAsset();
+		if (Kind != 2)
+		{
+			Hang(Body, Bones, Kind == 3 ? TEXT("HelmetMed") : Kind == 1 ? TEXT("HelmetVisor") : TEXT("Helmet"), TEXT("head"), 9000.0f);
+		}
+		else
+		{
+			Hang(Body, Bones, TEXT("Cap"), TEXT("head"), 9000.0f);
+		}
+		Hang(Body, Bones, Kind == 3 ? TEXT("VestMed") : TEXT("Vest"), TEXT("spine_04"), 12000.0f);
+		if (Kind != 1)
+		{
+			Hang(Body, Bones, Kind == 3 ? TEXT("PackMed") : TEXT("Pack"), TEXT("spine_04"), 9000.0f);
+		}
+		Hang(Body, Bones, TEXT("Belt"), TEXT("pelvis"), 6000.0f);
+	}
+
 	void Cheap(USkeletalMeshComponent* Body, bool bCheap)
 	{
 		TArray<USceneComponent*> Kids;

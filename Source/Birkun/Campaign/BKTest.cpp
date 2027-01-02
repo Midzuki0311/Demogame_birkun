@@ -2,8 +2,11 @@
 
 #include "BKTest.h"
 
+#include "AIController.h"
+#include "BKTale.h"
 #include "BKCampaign.h"
 #include "BKNet.h"
+#include "BKEvening.h"
 #include "BKPeople.h"
 #include "BKLife.h"
 #include "BKRail.h"
@@ -23,6 +26,8 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
+#include "NavigationPath.h"
+#include "NavigationSystem.h"
 #include "UnrealClient.h"
 
 namespace
@@ -74,6 +79,11 @@ void ABKTest::Tick(float DeltaSeconds)
 			It->Heal(1000.0f);
 		}
 	}
+	if (bAuto && Now > NextAuto)
+	{
+		NextAuto = Now + 0.5;
+		Auto();
+	}
 	while (GSteps.IsValidIndex(GStep) && FPlatformTime::Seconds() >= WaitUntil)
 	{
 		const FString Line = GSteps[GStep++].TrimStartAndEnd();
@@ -88,6 +98,138 @@ void ABKTest::Tick(float DeltaSeconds)
 		{
 			break;
 		}
+	}
+}
+
+void ABKTest::Auto()
+{
+	ABKTale* Tale = ABKTale::Get(this);
+	ABKHero* Hero = Cast<ABKHero>(UGameplayStatics::GetPlayerPawn(this, 0));
+	ABKDirector* Director = ABKDirector::Get(this);
+	const FBKTask* T = Tale ? Tale->GetTask() : nullptr;
+	if (!T || !Hero || !Director || Tale->bDone || Tale->bOver)
+	{
+		return;
+	}
+	auto To = [Hero](const FVector& At) { Hero->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics); };
+	const double Now = GetWorld()->GetTimeSeconds();
+	switch (T->Kind)
+	{
+	case EBKTask::Phone:
+		Hero->TakePhone(false);
+		Hero->TakePhone(true);
+		break;
+	case EBKTask::Arm:
+	{
+		ABKPickup* Thing = GetWorld()->SpawnActorDeferred<ABKPickup>(ABKPickup::StaticClass(), Hero->GetActorTransform());
+		Thing->Item = EBKItem::Smg;
+		Thing->FinishSpawning(Hero->GetActorTransform());
+		if (!Thing->UseHere(Hero))
+		{
+			Thing->Use(Hero);
+		}
+		break;
+	}
+	case EBKTask::Call: Hero->ServerCall(T->Who); break;
+	case EBKTask::Answer: Hero->ServerAnswer(); break;
+	case EBKTask::Talk: case EBKTask::Take: case EBKTask::Use: case EBKTask::Plant:
+		for (const TWeakObjectPtr<ABKSpot>& It : Tale->Spots)
+		{
+			if (It.IsValid() && !It->IsDone())
+			{
+				if (FVector::Dist(Hero->GetActorLocation(), It->GetUsePoint()) > 250.0)
+				{
+					To(Tale->Free(It->GetActorLocation(), FVector(34, 34, 84)) + FVector(0, 0, 100));
+				}
+				It->Use(Hero);
+				break;
+			}
+		}
+		break;
+	case EBKTask::Kill: case EBKTask::Boss:
+		To(Tale->Ground(T->Packs.Num() ? T->Packs[0].At : T->At) + FVector(0, 0, 100));
+		for (const TWeakObjectPtr<ABKInfected>& It : Tale->Herds)
+		{
+			if (It.IsValid() && !It->IsDead())
+			{
+				It->Wound(4000.0f, FVector(1, 0, 0), true, Hero);
+			}
+		}
+		break;
+	case EBKTask::Hold:
+	case EBKTask::Go: case EBKTask::Drive: case EBKTask::Ride:
+		To(Tale->Ground(T->At) + FVector(0, 0, 100));
+		break;
+	case EBKTask::Lead:
+	{
+		FVector Want = T->At;
+		for (const TWeakObjectPtr<ABKCivil>& It : Tale->Led)
+		{
+			if (It.IsValid() && It->GetMood() == 3)
+			{
+				Want = It->GetActorLocation();
+				break;
+			}
+		}
+		const FVector Way = Want - Hero->GetActorLocation();
+		if (Way.Size2D() > 250.0)
+		{
+			// in steps, so that they can keep up
+			To(Tale->Ground(Hero->GetActorLocation() + Way.GetSafeNormal2D() * FMath::Min(Way.Size2D(), 900.0) + FVector(0, 0, 40)) + FVector(0, 0, 100));
+			NextAuto = FPlatformTime::Seconds() + 1.2;
+		}
+		break;
+	}
+	case EBKTask::Convoy:
+		if (IsValid(Tale->Wagon))
+		{
+			To(Tale->Ground(Tale->Wagon->GetActorLocation() - Tale->Wagon->GetActorRightVector() * 420.0) + FVector(0, 0, 100));
+		}
+		break;
+	case EBKTask::Board:
+	{
+		for (TActorIterator<ABKTrain> It(GetWorld()); It; ++It)
+		{
+			if (It->GetTrip().Line == 3 && It->IsOpen() && !It->HasInside(Hero->GetActorLocation() - FVector(0, 0, 90)))
+			{
+				TInlineComponentArray<UStaticMeshComponent*> All(*It);
+				double Best = 1.0e12;
+				FVector In = FVector::ZeroVector;
+				for (const UStaticMeshComponent* Part : All)
+				{
+					const double Far = FVector::Dist(Part->Bounds.Origin, T->At);
+					if (Part->Bounds.BoxExtent.Size() > 800.0 && Far < Best)
+					{
+						Best = Far;
+						In = Part->Bounds.Origin;
+					}
+				}
+				To(FVector(In.X, In.Y, T->At.Z + 20.0));
+				UE_LOG(LogTemp, Display, TEXT("BKAuto: into the train at %s inside %d"), *In.ToCompactString(), It->HasInside(Hero->GetActorLocation() - FVector(0, 0, 90)));
+				return;
+			}
+			if (It->GetTrip().Line == 3)
+			{
+				return;
+			}
+		}
+		if (Now > CalledAt + 20.0)
+		{
+			CalledAt = Now;
+			To(Tale->Ground(T->At) + FVector(0, 0, 100));
+			for (TActorIterator<ABKCall> It(GetWorld()); It; ++It)
+			{
+				if (It->Line == 3 && FVector::Dist(It->GetActorLocation(), T->At) < 20000.0)
+				{
+					It->Use(Hero);
+					UE_LOG(LogTemp, Display, TEXT("BKAuto: train is called"));
+					break;
+				}
+			}
+		}
+		break;
+	}
+	default: break;
 	}
 }
 
@@ -389,6 +531,97 @@ bool ABKTest::Do(const TArray<FString>& W)
 		Hero->SetActorLocation(Director->ObjectiveLocation + FVector(F(1), F(2), 110), false, nullptr, ETeleportType::TeleportPhysics);
 		return true;
 	}
+	if (What == TEXT("part") && Director)
+	{
+		if (ABKEvening* Evening = ABKEvening::Get(this))
+		{
+			Evening->Jump(static_cast<int32>(F(1, 1.0f)));
+		}
+		return true;
+	}
+	if (What == TEXT("task"))
+	{
+		if (ABKTale* Tale = ABKTale::Get(this))
+		{
+			Tale->Jump(static_cast<int32>(F(1, 10.0f)));
+		}
+		return true;
+	}
+	if (What == TEXT("auto"))
+	{
+		bAuto = F(1, 1.0f) > 0.0f;
+		bGod = bAuto;
+		return true;
+	}
+	if (What == TEXT("phone") && Hero)
+	{
+		// phone 1 2: takes it out and opens a page
+		Hero->TakePhone(F(1) > 0.0f);
+		Hero->PhonePage = static_cast<int32>(F(2));
+		Hero->PhonePick = static_cast<int32>(F(3));
+		Hero->bPhoneFar = F(4) > 0.0f;
+		return true;
+	}
+	if (What == TEXT("call") && Hero && W.Num() > 1)
+	{
+		if (W[1] == TEXT("-"))
+		{
+			Hero->ServerAnswer();
+		}
+		else
+		{
+			Hero->ServerCall(W[1]);
+		}
+		return true;
+	}
+	if (What == TEXT("spots") && Hero)
+	{
+		// uses everything that is round him
+		for (TActorIterator<ABKSpot> It(GetWorld()); It; ++It)
+		{
+			if (!It->IsDone())
+			{
+				Hero->SetActorLocation(It->GetActorLocation() - It->GetActorForwardVector() * 130.0 + FVector(0, 0, 100), false, nullptr, ETeleportType::TeleportPhysics);
+				It->Use(Hero);
+				return true;
+			}
+		}
+		return true;
+	}
+	if (What == TEXT("tale"))
+	{
+		const ABKTale* Tale = ABKTale::Get(this);
+		const FBKTask* Task = Tale ? Tale->GetTask() : nullptr;
+		if (Task && Hero)
+		{
+			int32 Up = 0;
+			for (const ABKSoldier* It : Tale->GetTroops())
+			{
+				Up += IsValid(It) && !It->IsDown();
+			}
+			UE_LOG(LogTemp, Display, TEXT("BKTale %d.%d '%s' goal '%s' at %s far %.0f spots %d count %d troops %d/%d infected %d caller '%s' hero %s"), Task->Chapter, Task->Number, *Task->Title, *Director->GetObjective(), *Director->ObjectiveLocation.ToCompactString(), FVector::Dist(Director->ObjectiveLocation, Hero->GetActorLocation()), Tale->GetSpots().Num(), Tale->GetCount(), Up, Tale->GetTroops().Num(), Director->GetInfected().Num(), *Tale->GetCaller(), *Hero->GetActorLocation().ToCompactString());
+		}
+		return true;
+	}
+	if (What == TEXT("save") && Director && Director->Save)
+	{
+		Director->Save->Place = static_cast<int32>(F(1, 1.0f));
+		Director->Save->Mall = static_cast<int32>(F(2));
+		return true;
+	}
+	if (What == TEXT("nav") && Hero)
+	{
+		for (int32 k = 0; k < 4; ++k)
+		{
+			int32 Good = 0;
+			for (int32 i = 0; i < 60; ++i)
+			{
+				Good += BK::OnNav(GetWorld(), FVector(33300.0 + 40.0 * (i % 8), -24000.0 + 190.0 * i, k * 600.0 + 95.0));
+			}
+			UE_LOG(LogTemp, Display, TEXT("BKTest: nav on floor %d: %d of 60"), k, Good);
+		}
+		return false;
+	}
 	if (What == TEXT("host") && Director)
 	{
 		Director->Host(F(1) > 0.0f);
@@ -438,6 +671,16 @@ bool ABKTest::Do(const TArray<FString>& W)
 			if (IsValid(It))
 			{
 				UE_LOG(LogTemp, Display, TEXT("BKState   friend %s at %s hp %.2f down %d rides %d"), *It->GetFriendName(), *It->GetActorLocation().ToCompactString(), It->GetHPPercent(), It->IsDown(), It->IsRiding());
+				const AAIController* AI = Cast<AAIController>(It->GetController());
+				const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+				FString Path = TEXT("-");
+				if (Nav && Hero)
+				{
+					UNavigationPath* Way = UNavigationSystemV1::FindPathToLocationSynchronously(GetWorld(), It->GetActorLocation(), Hero->GetActorLocation());
+					Path = Way ? FString::Printf(TEXT("valid %d partial %d points %d length %.0f"), Way->IsValid(), Way->IsPartial(), Way->PathPoints.Num(), Way->GetPathLength()) : TEXT("none");
+				}
+				UE_LOG(LogTemp, Display, TEXT("BKState     mode %d speed %.0f ai %d move %d nav %d hero nav %d path %s"), static_cast<int32>(It->GetCharacterMovement()->MovementMode), It->GetVelocity().Size2D(), AI != nullptr, AI ? static_cast<int32>(AI->GetMoveStatus()) : -1,
+					BK::OnNav(GetWorld(), It->GetActorLocation()), Hero && BK::OnNav(GetWorld(), Hero->GetActorLocation()), *Path);
 			}
 		}
 		return false;

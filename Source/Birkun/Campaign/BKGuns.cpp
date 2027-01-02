@@ -760,6 +760,70 @@ ABKPickup::ABKPickup()
 	Model->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
+const FBKBlade& FBKBlade::Get(int32 Id)
+{
+	static const FBKBlade All[Num] = {
+		//  name                      model                 dmg  reach   time  uses force many kind lean
+		{ TEXT("Кухонный нож"),       TEXT("Knife"),        36.0f, 165.0f, 0.42f, 22, 120.0f, 1, 0, 52.0f },
+		{ TEXT("Топорик для мяса"),   TEXT("Cleaver"),      52.0f, 165.0f, 0.55f, 26, 190.0f, 1, 0, 40.0f },
+		{ TEXT("Сковорода"),          TEXT("Pan"),          32.0f, 180.0f, 0.55f, 24, 430.0f, 2, 2, 34.0f },
+		{ TEXT("Скалка"),             TEXT("Pin"),          34.0f, 180.0f, 0.50f, 14, 330.0f, 1, 1, 34.0f },
+		{ TEXT("Бита"),               TEXT("Bat"),          56.0f, 215.0f, 0.66f, 24, 560.0f, 3, 1, 30.0f },
+		{ TEXT("Хоккейная клюшка"),   TEXT("Stick"),        44.0f, 250.0f, 0.68f, 18, 480.0f, 3, 1, 26.0f },
+		{ TEXT("Огнетушитель"),       TEXT("Extinguisher"), 50.0f, 175.0f, 0.85f, 30, 620.0f, 2, 2, 8.0f },
+		{ TEXT("Бутылка"),            TEXT("Bottle"),       40.0f, 170.0f, 0.48f, 1,  240.0f, 1, 3, 30.0f },
+		{ TEXT("Пожарный топор"),     TEXT("Axe"),          98.0f, 205.0f, 0.82f, 34, 420.0f, 2, 0, 30.0f },
+		{ TEXT("Лом"),                TEXT("Crowbar"),      58.0f, 200.0f, 0.60f, 60, 390.0f, 2, 2, 32.0f },
+		{ TEXT("Кувалда"),            TEXT("Sledge"),       120.0f, 210.0f, 1.02f, 50, 760.0f, 3, 1, 26.0f },
+		{ TEXT("Трубный ключ"),       TEXT("Wrench"),       50.0f, 180.0f, 0.54f, 50, 320.0f, 1, 2, 36.0f },
+		{ TEXT("Лопата"),             TEXT("Spade"),        54.0f, 235.0f, 0.74f, 30, 470.0f, 3, 2, 26.0f },
+	};
+	return All[FMath::Clamp(Id, 0, Num - 1)];
+}
+
+/** How a thing lies when somebody has put it down */
+static FRotator BKFlat(EBKItem Item, float Yaw)
+{
+	if (!FBKBlade::Is(Item))
+	{
+		return FRotator(static_cast<int32>(Item) < FBKGun::Num ? 0.0f : 0.0f, Yaw, static_cast<int32>(Item) < FBKGun::Num ? 90.0f : 0.0f);
+	}
+	switch (Item)
+	{
+	case EBKItem::Extinguisher: return FRotator(0.0f, Yaw, 0.0f);
+	case EBKItem::Bottle: return FRotator(0.0f, Yaw, 180.0f);
+	case EBKItem::Pan: case EBKItem::Spade: return FRotator(0.0f, Yaw, 90.0f);
+	default: return FRotator(90.0f, Yaw, 0.0f);
+	}
+}
+
+ABKPickup* ABKPickup::Lay(UWorld* World, EBKItem Item, const FVector& From, float Yaw, float Down)
+{
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKLay), true);
+	const bool bStands = Item == EBKItem::Extinguisher;
+	if (!World || !World->LineTraceSingleByChannel(Hit, From, From - FVector(0, 0, Down), ECC_Visibility, Params) || Hit.bStartPenetrating || Hit.ImpactNormal.Z < 0.8f)
+	{
+		return nullptr;
+	}
+	const FRotator Turn = BKFlat(Item, bStands ? Yaw : Yaw + FMath::FRandRange(-12.0f, 12.0f));
+	const FTransform Spot(Turn, Hit.ImpactPoint);
+	ABKPickup* New = World->SpawnActorDeferred<ABKPickup>(ABKPickup::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (New)
+	{
+		New->Item = Item;
+		New->bLies = true;
+		New->FinishSpawning(Spot);
+		// the middle of the thing is over the surface by half of its height in this pose
+		const FVector Half = New->Box->GetUnscaledBoxExtent();
+		const FMatrix Axes = FRotationMatrix(Turn);
+		const double Rise = FMath::Abs(Axes.GetScaledAxis(EAxis::X).Z) * Half.X + FMath::Abs(Axes.GetScaledAxis(EAxis::Y).Z) * Half.Y + FMath::Abs(Axes.GetScaledAxis(EAxis::Z).Z) * Half.Z;
+		New->SetActorLocation(Hit.ImpactPoint + FVector(0, 0, FMath::Max(0.4, Rise - 1.2)), false, nullptr, ETeleportType::TeleportPhysics);
+		New->Home = New->GetActorTransform();
+	}
+	return New;
+}
+
 const TCHAR* ABKPickup::ItemName(EBKItem InItem)
 {
 	switch (InItem)
@@ -768,7 +832,7 @@ const TCHAR* ABKPickup::ItemName(EBKItem InItem)
 	case EBKItem::Medkit: return TEXT("Аптечка");
 	case EBKItem::Ammo: return TEXT("Патроны");
 	case EBKItem::Naswai: return TEXT("Насвай");
-	default: return FBKGun::Get(static_cast<int32>(InItem)).Name;
+	default: return FBKBlade::Is(InItem) ? FBKBlade::Get(FBKBlade::Of(InItem)).Name : FBKGun::Get(static_cast<int32>(InItem)).Name;
 	}
 }
 
@@ -781,7 +845,7 @@ void ABKPickup::Show()
 	case EBKItem::Medkit: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit"); break;
 	case EBKItem::Ammo: Path = TEXT("/Game/Birkun/Props/Mesh/SM_PH_AmmoBox"); break;
 	case EBKItem::Naswai: Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Naswai"); break;
-	default: Path = FBKGun::Get(static_cast<int32>(Item)).Path(); break;
+	default: Path = FBKBlade::Is(Item) ? FBKBlade::Get(FBKBlade::Of(Item)).Path() : FBKGun::Get(static_cast<int32>(Item)).Path(); break;
 	}
 	if (UStaticMesh* Mesh = BKAsset::Mesh(Path))
 	{
@@ -813,6 +877,10 @@ void ABKPickup::BeginPlay()
 {
 	Super::BeginPlay();
 	Show();
+	if (bLies)
+	{
+		return;
+	}
 	if (HasAuthority() && Mag < 0 && Reserve < 0 && Item == EBKItem::Naswai)
 	{
 		Home = GetActorTransform();	// somebody left it here: on a bench, on a table
@@ -857,7 +925,7 @@ FString ABKPickup::GetPrompt(const ABKHero* Hero) const
 	{
 		return TEXT("[E] Взять патроны");
 	}
-	if (static_cast<int32>(Item) < FBKGun::Num)
+	if (static_cast<int32>(Item) < FBKGun::Num || FBKBlade::Is(Item))
 	{
 		return FString::Printf(TEXT("[E] Взять: %s"), ItemName(Item));
 	}
@@ -1000,6 +1068,168 @@ void ABKGrenade::Explode(UWorld* World, const FVector& At, AActor* Causer, float
 		}
 		Director->AlertAround(At, 6000.0f);
 	}
+}
+
+// ---------------------------------------------------------------- A thing thrown by hand
+
+ABKThrown::ABKThrown()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	Model = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Model"));
+	RootComponent = Model;
+	Model->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void ABKThrown::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME_CONDITION(ABKThrown, First, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(ABKThrown, Blade, COND_InitialOnly);
+}
+
+void ABKThrown::Launch(int32 InBlade, int32 InUses, const FVector& Velocity)
+{
+	Blade = static_cast<uint8>(FMath::Clamp(InBlade, 0, FBKBlade::Num - 1));
+	Uses = InUses;
+	First = Velocity;
+}
+
+void ABKThrown::BeginPlay()
+{
+	Super::BeginPlay();
+	Model->SetStaticMesh(BKAsset::Mesh(FBKBlade::Get(Blade).Path()));
+	Speed = First;
+}
+
+void ABKThrown::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	Age += DeltaSeconds;
+	if (bOver)
+	{
+		return;
+	}
+	if (Age > 8.0f)
+	{
+		bOver = true;
+		if (HasAuthority())
+		{
+			Destroy();
+		}
+		return;
+	}
+	Speed.Z -= 980.0f * DeltaSeconds;
+	const FVector From = GetActorLocation();
+	const FVector To = From + Speed * DeltaSeconds;
+	const ABKDirector* Director = ABKDirector::Get(this);
+	const FBKBlade& Spec = FBKBlade::Get(Blade);
+	// somebody on the way
+	if (Director)
+	{
+		const TArray<ABKInfected*> Copy = Director->GetInfected();
+		for (ABKInfected* It : Copy)
+		{
+			if (!IsValid(It) || It->IsDead())
+			{
+				continue;
+			}
+			const FVector Foot = It->GetActorLocation() - FVector(0, 0, 80), Top = It->GetActorLocation() + FVector(0, 0, 85);
+			FVector A, B;
+			FMath::SegmentDistToSegmentSafe(From, To, Foot, Top, A, B);
+			if (FVector::DistSquared(A, B) < FMath::Square(34.0f))
+			{
+				const bool bHead = B.Z > It->GetActorLocation().Z + 52.0;
+				if (ABKFx* Fx = ABKFx::Get(this))
+				{
+					Fx->Impact(A, -Speed.GetSafeNormal(), true);
+				}
+				if (HasAuthority())
+				{
+					It->Wound(Spec.Damage * (bHead ? 2.0f : 1.35f), Speed.GetSafeNormal(), bHead, GetOwner());
+					if (!It->IsDead())
+					{
+						It->Knock(Speed.GetSafeNormal2D() * (Spec.Force * 0.8f + 120.0f) + FVector(0, 0, 110), 1.1f, 0.0f, GetOwner());
+					}
+				}
+				FHitResult Body;
+				Body.ImpactPoint = A;
+				Body.ImpactNormal = -Speed.GetSafeNormal();
+				Land(Body);
+				return;
+			}
+		}
+	}
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKThrown), false, this);
+	Params.AddIgnoredActor(GetOwner());
+	FCollisionObjectQueryParams Objects;
+	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
+	if (GetWorld()->SweepSingleByObjectType(Hit, From, To, FQuat::Identity, Objects, FCollisionShape::MakeSphere(5.0f), Params))
+	{
+		if (HasAuthority())
+		{
+			if (ABKBreak* City = ABKBreak::Get(this))
+			{
+				FBKFind Thing;
+				if (City->Find(From, To + Speed.GetSafeNormal() * 12.0f, Thing))
+				{
+					Thing.Strike.Force = 90;
+					City->Take(Thing.Strike);
+				}
+			}
+		}
+		Land(Hit);
+		return;
+	}
+	SetActorLocation(To);
+	AddActorLocalRotation(FRotator(0.0f, 0.0f, 760.0f * DeltaSeconds));
+}
+
+void ABKThrown::Land(const FHitResult& Hit)
+{
+	bOver = true;
+	const FVector At = Hit.ImpactPoint + Hit.ImpactNormal * 6.0f;
+	const FBKBlade& Spec = FBKBlade::Get(Blade);
+	const bool bGlass = Spec.Kind == 3;
+	if (bGlass)
+	{
+		if (ABKFx* Fx = ABKFx::Get(this))
+		{
+			Fx->Chips(At, Hit.ImpactNormal, 16, FLinearColor(0.02f, 0.07f, 0.03f), 3.2f, true, 320.0f);
+			Fx->Puff(At, FLinearColor(0.35f, 0.25f, 0.20f, 0.4f), 8.0f, 60.0f, 0.5f);
+		}
+		BKAsset::Play(this, TEXT("Bottle"), At, 1.0f, FMath::FRandRange(0.94f, 1.08f), 5200.0f);
+		Model->SetVisibility(false);
+	}
+	else
+	{
+		BKAsset::Play(this, Spec.Kind == 2 ? TEXT("Clang") : TEXT("Bonk"), At, 0.9f, FMath::FRandRange(0.9f, 1.1f), 3600.0f);
+	}
+	if (!HasAuthority())
+	{
+		return;
+	}
+	if (ABKDirector* Director = ABKDirector::Get(this))
+	{
+		Director->Lure(At, bGlass ? 3400.0f : 2000.0f);
+	}
+	if (bGlass || Uses <= 1)
+	{
+		SetLifeSpan(0.6f);
+		return;
+	}
+	const FTransform Spot(GetActorRotation(), At + FVector(0, 0, 6));
+	if (ABKPickup* New = GetWorld()->SpawnActorDeferred<ABKPickup>(ABKPickup::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+	{
+		New->Item = FBKBlade::Item(Blade);
+		New->Mag = Uses;
+		New->Reserve = 0;
+		New->FinishSpawning(Spot);
+		New->Throw(FMath::GetReflectionVector(Speed, Hit.ImpactNormal) * 0.22f);
+	}
+	Destroy();
 }
 
 // ---------------------------------------------------------------- Fire

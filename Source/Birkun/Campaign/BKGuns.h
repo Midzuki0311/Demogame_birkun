@@ -31,7 +31,42 @@ enum class EBKItem : uint8
 	Grenade,
 	Medkit,
 	Ammo,
-	Naswai
+	Naswai,
+	Knife,
+	Cleaver,
+	Pan,
+	Pin,
+	Bat,
+	Stick,
+	Extinguisher,
+	Bottle,
+	Axe,
+	Crowbar,
+	Sledge,
+	Wrench,
+	Spade
+};
+
+/** A thing to hit with: from a kitchen, from a shop, from a wall */
+struct FBKBlade
+{
+	const TCHAR* Name;
+	const TCHAR* Model;
+	float Damage;
+	float Reach;			// cm
+	float Time;				// seconds of one blow
+	int32 Uses;				// how many bodies it stands
+	float Force;			// throws back, cm per second
+	int32 Many;				// bodies in one blow
+	uint8 Kind;				// 0 cuts, 1 blunt, 2 metal, 3 glass
+	float Lean;				// how the long side looks forward, degrees
+
+	FString Path() const { return FString(TEXT("/Game/Birkun/Hands/SM_HND_")) + Model; }
+	static constexpr int32 Num = 13;
+	static const FBKBlade& Get(int32 Id);
+	static bool Is(EBKItem Item) { return Item >= EBKItem::Knife; }
+	static int32 Of(EBKItem Item) { return static_cast<int32>(Item) - static_cast<int32>(EBKItem::Knife); }
+	static EBKItem Item(int32 Id) { return static_cast<EBKItem>(static_cast<int32>(EBKItem::Knife) + Id); }
 };
 
 /** Numbers of one gun. Lengths are in centimetres along the model: Y is forward, Z is up */
@@ -244,6 +279,12 @@ public:
 	/** Falls to the ground as a real thing */
 	void Throw(const FVector& Velocity);
 
+	/** Somebody has put it here neatly: on a table, on a counter. Before FinishSpawning */
+	bool bLies = false;
+
+	/** Lays a thing on the first surface under this place */
+	static ABKPickup* Lay(UWorld* World, EBKItem Item, const FVector& From, float Yaw, float Down = 260.0f);
+
 	virtual FString GetPrompt(const ABKHero* Hero) const override;
 	virtual void Use(ABKHero* Hero) override;
 	virtual bool CanUse(const ABKHero* Hero) const override { return bReady; }
@@ -302,6 +343,40 @@ protected:
 	FVector Speed = FVector::ZeroVector;
 	float Fuse = 2.4f;
 	double NextBeep = 0.0;
+};
+
+/** A thing thrown by hand: a bottle breaks with a noise, the others fall and lie */
+UCLASS()
+class BIRKUN_API ABKThrown : public AActor
+{
+	GENERATED_BODY()
+
+public:
+
+	ABKThrown();
+	void Launch(int32 InBlade, int32 InUses, const FVector& Velocity);
+
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+
+protected:
+
+	void Land(const FHitResult& Hit);
+
+	UPROPERTY(VisibleAnywhere, Category="Thrown")
+	UStaticMeshComponent* Model;
+
+	UPROPERTY(Replicated)
+	FVector_NetQuantize First = FVector::ZeroVector;
+
+	UPROPERTY(Replicated)
+	uint8 Blade = 0;
+
+	FVector Speed = FVector::ZeroVector;
+	int32 Uses = 1;
+	float Age = 0.0f;
+	bool bOver = false;
 };
 
 /** Fire with smoke and a trembling light */

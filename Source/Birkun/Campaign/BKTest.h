@@ -38,6 +38,12 @@ protected:
 	UPROPERTY()
 	ACameraActor* Camera = nullptr;
 
+	/** Goes through the tasks by itself */
+	void Auto();
+	bool bAuto = false;
+	double NextAuto = 0.0;
+	double CalledAt = 0.0;
+
 	bool bGod = false;
 	double FpsFrom = 0.0;
 	uint64 FpsFrame = 0;

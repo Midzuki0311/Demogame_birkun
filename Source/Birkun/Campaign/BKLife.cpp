@@ -19,6 +19,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/SecureHash.h"
 #include "BKNet.h"
+#include "BKEvening.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
 #include "Net/UnrealNetwork.h"
@@ -82,11 +83,67 @@ void ABKCivil::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetime
 	DOREPLIFETIME(ABKCivil, Seed);
 	DOREPLIFETIME(ABKCivil, bDead);
 	DOREPLIFETIME(ABKCivil, bHides);
+	DOREPLIFETIME(ABKCivil, Mood);
 }
 
-void ABKCivil::Setup()
+void ABKCivil::Settle(uint8 InMood)
 {
-	Seed = FMath::RandRange(1, MAX_int32 - 1);
+	Mood = InMood;
+	if (Mood == 2 || Mood == 4)
+	{
+		GetCharacterMovement()->StopMovementImmediately();
+		GetCharacterMovement()->DisableMovement();
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	}
+	else if (GetCharacterMovement()->MovementMode == MOVE_None)
+	{
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+	}
+	if (Mood == 0)
+	{
+		Pace = FMath::FRandRange(430.0f, 570.0f);
+		Calm = GetWorld()->GetTimeSeconds() + FMath::FRandRange(9.0f, 20.0f);
+		NextScream = GetWorld()->GetTimeSeconds() + FMath::FRandRange(0.2f, 4.0f);
+		Goal = FVector::ZeroVector;
+		NextThink = 0.0;
+	}
+	OnRep_Mood();
+}
+
+void ABKCivil::OnRep_Mood()
+{
+	if (UBKAnim* Body = Cast<UBKAnim>(GetMesh()->GetAnimInstance()))
+	{
+		Body->Rig = Mood == 2 || Mood == 4 ? EBKRig::Seat : EBKRig::Person;
+		Body->Nod = Mood == 4 ? 16.0f : 0.0f;
+	}
+}
+
+void ABKCivil::Doom(float Seconds)
+{
+	if (bDead)
+	{
+		return;
+	}
+	if (Mood == 2)
+	{
+		Settle(0);
+	}
+	bDead = true;
+	RiseAt = GetWorld()->GetTimeSeconds() + Seconds;
+	MulticastScream();
+	if (AAIController* AI = Cast<AAIController>(GetController()))
+	{
+		AI->StopMovement();
+	}
+	Fall();
+	ForceNetUpdate();
+}
+
+void ABKCivil::Setup(int32 InSeed)
+{
+	Seed = InSeed ? InSeed : FMath::RandRange(1, MAX_int32 - 1);
 	Pace = FMath::FRandRange(410.0f, 560.0f);
 	Side = FMath::RandBool() ? 1.0f : -1.0f;
 	OnRep_Seed();
@@ -126,6 +183,7 @@ void ABKCivil::OnRep_Seed()
 		Body->bCivil = true;
 		Body->Stance = 0;
 	}
+	OnRep_Mood();
 }
 
 void ABKCivil::MulticastScream_Implementation()
@@ -187,8 +245,21 @@ void ABKCivil::Tick(float DeltaSeconds)
 	if (Now >= NextThink)
 	{
 		NextThink = Now + FMath::FRandRange(0.28f, 0.5f);
+		if (bPuppet || Mood > 1)
+		{
+			if (Mood == 5)
+			{
+				Follow();
+			}
+			return;
+		}
 		Think();
 		BK::Glide(this, Far > 1900.0f && !bOffRoad);
+	}
+	if (Mood == 5 && !Goal.IsZero())
+	{
+		BK::Steer(this, Goal, 240.0f + 40.0f * (Seed % 4), Side);
+		return;
 	}
 	if (bOffRoad && !bHides && !Goal.IsZero())
 	{
@@ -218,6 +289,35 @@ void ABKCivil::Tick(float DeltaSeconds)
 	}
 }
 
+/** Goes after the nearest player */
+void ABKCivil::Follow()
+{
+	const ABKHero* Hero = BK::Closest(this, GetActorLocation());
+	if (!Hero)
+	{
+		Goal = FVector::ZeroVector;
+		return;
+	}
+	const double Now = GetWorld()->GetTimeSeconds();
+	const double Far = FVector::Dist(Hero->GetActorLocation(), GetActorLocation());
+	Goal = Hero->GetActorLocation();
+	GetCharacterMovement()->MaxWalkSpeed = FMath::GetMappedRangeValueClamped(FVector2f(300.0f, 900.0f), FVector2f(230.0f, 600.0f), static_cast<float>(Far));
+	if (Far < 500.0 || GetVelocity().Size2D() > 60.0)
+	{
+		StillAt = Now;
+	}
+	else if (Now > StillAt + 2.5)
+	{
+		// lost: appears behind his back
+		StillAt = Now;
+		Side = -Side;
+		if (Far > 1100.0 || Hero->GetMovementBase() == nullptr)
+		{
+			TeleportTo(Hero->GetActorLocation() - Hero->GetActorForwardVector() * 230.0 + FVector(0, 0, 20), GetActorRotation());
+		}
+	}
+}
+
 /** Away from all of them at once */
 void ABKCivil::Think()
 {
@@ -228,6 +328,23 @@ void ABKCivil::Think()
 		return;
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
+	const ABKEvening* Evening = ABKEvening::Get(this);
+	if (Mood == 1)
+	{
+		// a walk past the shops: from one window to another, a little rest at each
+		GetCharacterMovement()->MaxWalkSpeed = 95.0f + 60.0f * FMath::Frac(Seed * 0.0007);
+		if (Goal.IsZero() && Now > RestUntil && Evening)
+		{
+			bOffRoad = true;
+			StillAt = Now;
+			if (!Evening->Stroll(GetActorLocation(), 400.0f, 1700.0f, Goal))
+			{
+				RestUntil = Now + 2.0;
+			}
+			RestUntil = FMath::Max(RestUntil, Now + FMath::FRandRange(5.0f, 15.0f));
+		}
+		return;
+	}
 	FVector Push = FVector::ZeroVector;
 	float Least = 1.0e9f;
 	for (const ABKInfected* It : Director->GetInfected())
@@ -298,6 +415,15 @@ void ABKCivil::Think()
 	}
 	const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
 	bOffRoad = !BK::OnNav(GetWorld(), GetActorLocation());
+	FVector Shop;
+	if (Evening && Evening->IsInside(GetActorLocation()) && Evening->Stroll(GetActorLocation(), 700.0f, 2600.0f, Shop, Way))
+	{
+		// under a roof: along the gallery, away from them
+		bOffRoad = true;
+		Goal = Shop;
+		StillAt = Now;
+		return;
+	}
 	for (int32 i = 0; i < 6; ++i)
 	{
 		const FVector To = GetActorLocation() + Way.RotateAngleAxis(FMath::FRandRange(-30.0f, 30.0f) * (1.0f + i * 0.7f), FVector::UpVector) * FMath::FRandRange(1300.0f, 2600.0f) * (1.0f - 0.1f * i);
@@ -319,7 +445,7 @@ void ABKCivil::Think()
 
 float ABKCivil::TakeDamage(float Damage, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
-	if (!HasAuthority() || bDead || !DamageCauser || !DamageCauser->IsA<ABKInfected>())
+	if (!HasAuthority() || bDead || bKept || !DamageCauser || !DamageCauser->IsA<ABKInfected>())
 	{
 		return 0.0f;
 	}

@@ -4,6 +4,7 @@
 
 #include "BKNet.h"
 #include "BKPeople.h"
+#include "BKEvening.h"
 #include "BKRide.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
@@ -96,6 +97,16 @@ void ABKHUD::DrawHUD()
 		return;
 	}
 
+	if (Director->bScene)
+	{
+		// like in a cinema
+		DrawRect(FLinearColor(0, 0, 0, 1), 0, 0, W, H * 0.105f);
+		DrawRect(FLinearColor(0, 0, 0, 1), 0, H * 0.895f, W, H * 0.105f);
+		DrawTalk(Director);
+		Text(TEXT("Пробел: пропустить"), W - 210 * S, H - 60 * S, 11, FLinearColor(0.4f, 0.4f, 0.4f), false, false);
+		return;
+	}
+
 	if (Flyer && Flyer->Chart > 0)
 	{
 		DrawMap(Director, Flyer, W, H, S);
@@ -120,6 +131,8 @@ void ABKHUD::DrawHUD()
 		return;
 	}
 	DrawTalk(Director);
+
+	DrawTale(Director, W, H, S);
 
 	// objective and message
 	DrawCompass(Director, W, S);
@@ -173,6 +186,29 @@ void ABKHUD::DrawHUD()
 		}
 	}
 
+	// what can be taken from tables and counters
+	const ABKEvening* Evening = ABKEvening::Get(Director);
+	if (const ABKHero* Me = Evening && Evening->IsActive() && !Evening->IsCalm() ? Director->GetHero() : nullptr)
+	{
+		for (TActorIterator<ABKPickup> It(GetWorld()); It; ++It)
+		{
+			const float Far = static_cast<float>(FVector::Dist(It->GetActorLocation(), Me->GetActorLocation()));
+			if (Far < 900.0f && Me->Near.Get() != *It)
+			{
+				const FVector P = Project(It->GetActorLocation() + FVector(0, 0, 14));
+				if (P.Z > 0.0f)
+				{
+					const float Alpha = FMath::GetMappedRangeValueClamped(FVector2f(300.0f, 900.0f), FVector2f(0.9f, 0.0f), Far);
+					DrawRect(FLinearColor(1.0f, 0.86f, 0.55f, Alpha), P.X - 2.5f * S, P.Y - 2.5f * S, 5 * S, 5 * S);
+					if (Far < 420.0f)
+					{
+						Text(ABKPickup::ItemName(It->Item), P.X, P.Y - 24 * S, 10, FLinearColor(1.0f, 0.86f, 0.55f, Alpha), true, false);
+					}
+				}
+			}
+		}
+	}
+
 	// the team: players first, then friends who go by themselves
 	const ABKHero* Own = Director->GetHero();
 	float Y = H - 352.0f * S;
@@ -210,6 +246,13 @@ void ABKHUD::DrawHUD()
 		}
 	}
 
+	if (ABKHero* Holder = Director->GetHero())
+	{
+		if (Holder->IsPhoneOut())
+		{
+			DrawPhone(Holder, Director);
+		}
+	}
 	if (const ABKHero* Hero = Director->GetHero())
 	{
 		DrawGuns(Hero, W, H, S);
@@ -285,7 +328,7 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 			DrawRect(FLinearColor(0, 0, 0, 0.9f), CX - 9.0f * S, CY + i * R * 0.12f, 18.0f * S, 1.5f);
 		}
 	}
-	else if (!Car && !Hero->IsDead() && !Hero->IsInMetro() && Hero->AimAlpha < 0.55f)
+	else if (!Car && !Hero->IsDead() && !Hero->IsInMetro() && !Hero->IsPhoneOut() && Hero->AimAlpha < 0.55f)
 	{
 		const float Gap = (7.0f + (Gun ? Gun->Spread * 5.5f : 3.0f) + Hero->Bloom * 11.0f + static_cast<float>(Hero->GetVelocity().Size2D()) * 0.018f) * S;
 		const float Long = 11.0f * S, Thin = FMath::Max(1.5f, 2.0f * S);
@@ -337,12 +380,12 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 		Text(TEXT("км/ч"), W - 190 * S, H - 82 * S, 13, Grey, true);
 		Bar(W - 280 * S, H - 52 * S, 180 * S, 6 * S, Car->GetHealth(), Car->GetHealth() > 0.35f ? Blue : FLinearColor(1.0f, 0.3f, 0.15f));
 	}
-	else
+	else if (!Hero->IsPhoneOut())
 	{
 		// what is in the hands
 		for (int32 i = 0; i < 5; ++i)
 		{
-			const float Wide = (330 + i * 26) * S;
+			const float Wide = (400 + i * 26) * S;
 			DrawRect(FLinearColor(0, 0, 0, 0.085f), W - 34 * S - Wide, H - 176 * S, Wide, 132 * S);
 		}
 		const float Edge = W - 48 * S;
@@ -356,14 +399,22 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 			const FString Now3 = FString::FromInt(Hero->GetMag());
 			Text(Now3, Edge - RestWide * 1.04f - 20 * S - WidthOf(Now3, 37) * 1.1f, H - 146 * S, 37, Hero->GetMag() * 4 <= Gun->Mag ? FLinearColor(1.0f, 0.35f, 0.2f) : White, false);
 		}
-		for (int32 i = 0; i < 4; ++i)
+		if (const FBKBlade* Tool = Hero->GetHeld() == 4 ? Hero->GetBlade() : nullptr)
 		{
-			const bool bHas = i < 2 ? Hero->GetGunIn(i) >= 0 : i == 2 ? Hero->GetGrenades() > 0 : Hero->GetMedkits() > 0;
+			// how long it will stand
+			const float Part = static_cast<float>(Hero->GetBladeUses()) / FMath::Max(1, Tool->Uses);
+			Bar(Edge - 190 * S, H - 112 * S, 186 * S, 7 * S, Part, Part > 0.35f ? White : FLinearColor(1.0f, 0.35f, 0.2f));
+			const FString Tip = Tool->Kind == 3 ? TEXT("ЛКМ ударить   ПКМ бросить: отвлечёт их") : FCString::Strcmp(Tool->Model, TEXT("Extinguisher")) == 0 ? TEXT("ЛКМ ударить   ПКМ порошок в глаза") : TEXT("ЛКМ ударить   ПКМ бросить");
+			Text(Tip, Edge - WidthOf(Tip, 10) * 1.04f, H - 140 * S, 10, Grey, false, false);
+		}
+		for (int32 i = 0; i < 5; ++i)
+		{
+			const bool bHas = i < 2 ? Hero->GetGunIn(i) >= 0 : i == 2 ? Hero->GetGrenades() > 0 : i == 3 ? Hero->GetMedkits() > 0 : Hero->GetBlade() != nullptr;
 			const bool bNow = Hero->GetHeld() == i;
-			static const TCHAR* const Short[4] = { TEXT("Ствол"), TEXT("Пистолет"), TEXT("Граната"), TEXT("Аптечка") };
-			const FString Word = i < 2 ? FString(Short[i]) : FString::Printf(TEXT("%s %d"), Short[i], i == 2 ? Hero->GetGrenades() : Hero->GetMedkits());
-			const float X = Edge - (4 - i) * 88 * S + 6 * S, Y = H - 78 * S;
-			DrawRect(bNow ? FLinearColor(1.0f, 0.8f, 0.45f, 0.95f) : FLinearColor(1, 1, 1, bHas ? 0.22f : 0.07f), X, Y, 81 * S, 3 * S);
+			static const TCHAR* const Short[5] = { TEXT("Ствол"), TEXT("Пистолет"), TEXT("Граната"), TEXT("Аптечка"), TEXT("В руке") };
+			const FString Word = i < 2 || i == 4 ? FString(Short[i]) : FString::Printf(TEXT("%s %d"), Short[i], i == 2 ? Hero->GetGrenades() : Hero->GetMedkits());
+			const float X = Edge - (5 - i) * 84 * S + 6 * S, Y = H - 78 * S;
+			DrawRect(bNow ? FLinearColor(1.0f, 0.8f, 0.45f, 0.95f) : FLinearColor(1, 1, 1, bHas ? 0.22f : 0.07f), X, Y, 77 * S, 3 * S);
 			const FLinearColor Ink = !bHas ? FLinearColor(0.38f, 0.39f, 0.40f) : bNow ? FLinearColor(1.0f, 0.86f, 0.6f) : White;
 			Text(FString::FromInt(i + 1), X, Y + 5 * S, 10, FLinearColor(Ink.R, Ink.G, Ink.B, 0.6f), false);
 			Text(Word, X + 13 * S, Y + 5 * S, 10, Ink, false, false);
@@ -378,9 +429,9 @@ void ABKHUD::DrawGuns(const ABKHero* Hero, float W, float H, float S)
 	{
 		Text(Hero->Note, W * 0.5f, H * 0.7f, 14, White, true);
 	}
-	if (GetWorld()->GetTimeSeconds() < 26.0f && !Car)
+	if (GetWorld()->GetTimeSeconds() < 26.0f && !Car && !Hero->IsPhoneOut())
 	{
-		Text(TEXT("Shift бег   Ctrl присесть   ПКМ прицел   R перезарядка   V толкнуть   G выбросить   E взять / сесть / метро   1-4, Q, колесо: оружие   X приманка   T фонарь   M карта   Esc меню"), W * 0.5f, H - 168.0f * S, 11, FLinearColor(0.85f, 0.87f, 0.88f), true, false);
+		Text(TEXT("Shift бег   Ctrl присесть   ПКМ прицел   R перезарядка   V толкнуть   G выбросить   E взять / сесть / метро   1-5, Q, колесо: оружие   X приманка   Tab телефон   T фонарь   M карта   Esc меню"), W * 0.5f, H - 168.0f * S, 11, FLinearColor(0.85f, 0.87f, 0.88f), true, false);
 	}
 	if (Hero->Dark > 0.0f)
 	{
@@ -479,7 +530,7 @@ void ABKHUD::DrawMetro(const ABKHero* Hero, float W, float H, float S)
 
 /** A strip with the sides of the world, the goal and the friends */
 /** The plan of the whole city. The first press shows the streets around, the second one everything */
-void ABKHUD::DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, float H, float S)
+void ABKHUD::LoadChart()
 {
 	if (!Chart)
 	{
@@ -500,6 +551,11 @@ void ABKHUD::DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, fl
 			}
 		}
 	}
+}
+
+void ABKHUD::DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, float H, float S)
+{
+	LoadChart();
 	const bool bAll = Me->Chart == 2;
 	const float Side = H - 120.0f * S, Left = (W - Side) * 0.5f, Top = 72.0f * S;
 	DrawRect(FLinearColor(0.004f, 0.005f, 0.006f, 0.82f), 0, 0, W, H);
@@ -530,6 +586,20 @@ void ABKHUD::DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, fl
 			DrawRect(Color, P.X - Half, P.Y + Y * R - R / 9.0f, Half * 2.0f, R / 4.2f);
 		}
 	};
+	// the way along the streets
+	Route(Director, Me);
+	for (int32 k = 0; k < 2; ++k)
+	{
+		for (int32 i = 1; i < Trail.Num(); ++i)
+		{
+			FVector2D A, B;
+			const bool bA = Put(Trail[i - 1], A), bB = Put(Trail[i], B);
+			if (bA && bB)
+			{
+				DrawLine(A.X, A.Y, B.X, B.Y, k ? FLinearColor(0.10f, 0.45f, 1.0f) : FLinearColor(0, 0.02f, 0.08f, 0.9f), (k ? 4.0f : 7.0f) * S);
+			}
+		}
+	}
 	FVector2D P;
 	TArray<FBox2D> Taken;
 	for (const FMark& It : Marks)

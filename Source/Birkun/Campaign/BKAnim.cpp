@@ -326,6 +326,15 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		}
 		// breathing keeps a standing person alive
 		R.Turn(S3, X, FMath::Sin(F.Clock * 1.7f + F.Seed) * 0.6f);
+		if (F.Raise > 0.01f)
+		{
+			const int32 Hand = R.Find(ArmR[2]);
+			if (Hand != INDEX_NONE)
+			{
+				const FVector Was = R.CS[Hand].GetLocation();
+				R.Limb(ArmR[0], ArmR[1], ArmR[2], FMath::Lerp(Was, FVector(-15, 33, 121), F.Raise), FVector(-48, 4, 92), 1.0f);
+			}
+		}
 
 		R.Turn(S1, Z, F.Yaw * 0.3f);
 		R.Turn(S3, Z, F.Yaw * 0.4f);
@@ -602,9 +611,11 @@ struct FBKAnimProxy : public FAnimInstanceProxy
 		else
 		{
 			R.Limb(ArmL[0], ArmL[1], ArmL[2], FVector(14, 30, 54), FVector(45, -10, 60), 1.0f);
-			R.Limb(ArmR[0], ArmR[1], ArmR[2], FVector(-14, 30, 54), FVector(-45, -10, 60), 1.0f);
+			R.Limb(ArmR[0], ArmR[1], ArmR[2], FMath::Lerp(FVector(-16, 34, 64), FVector(-6, 19, 100), F.Sip), FMath::Lerp(FVector(-45, -10, 60), FVector(-42, 12, 62), F.Sip), 1.0f);
 		}
-		R.Turn(Head, Z, Wave(F.Clock * 0.25f, F.Seed) * 40.0f);
+		R.Turn(Head, Z, Wave(F.Clock * 0.25f, F.Seed) * 40.0f * (1.0f - F.Sip) * (F.Nod > 1.0f ? 0.1f : 1.0f));
+		R.Turn(Head, X, -F.Nod);
+		R.Turn(S3, X, -F.Nod * 0.45f);
 	}
 };
 
@@ -948,6 +959,9 @@ void UBKAnim::NativeUpdateAnimation(float DeltaSeconds)
 		}
 	}
 	Frame.Flinch = FMath::VInterpTo(Frame.Flinch, FVector::ZeroVector, DT, 7.0f);
+	Frame.Sip = FMath::FInterpTo(Frame.Sip, Sip, DT, 3.2f);
+	Frame.Raise = FMath::FInterpTo(Frame.Raise, Raise, DT, 4.0f);
+	Frame.Nod = FMath::FInterpTo(Frame.Nod, Nod, DT, 2.4f);
 
 	if (Rig == EBKRig::Person)
 	{

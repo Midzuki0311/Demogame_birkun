@@ -5,6 +5,8 @@
 #include "BKRail.h"
 #include "BKCampaign.h"
 #include "BKField.h"
+#include "BKEvening.h"
+#include "BKTale.h"
 
 #include "BKNet.h"
 #include "BKRide.h"
@@ -25,6 +27,8 @@ namespace BK
 // ---------------------------------------------------------------- Director
 
 static TWeakObjectPtr<ABKDirector> GBKDirector;
+static TAutoConsoleVariable<int32> CVarTale(TEXT("bk.Tale"), -1, TEXT("From which task the story goes, 0..59. For checks"));
+static TAutoConsoleVariable<int32> CVarMall(TEXT("bk.Mall"), 1, TEXT("0: a new game begins on the street at once"));
 
 ABKDirector::ABKDirector()
 {
@@ -209,6 +213,14 @@ void ABKDirector::SpawnFriends()
 			Friend->Setup(Who);
 			Friend->FinishSpawning(Spot);
 			Friend->SpawnDefaultController();
+			for (ABKFriend* Other : Friends)
+			{
+				if (IsValid(Other) && Other != Friend)
+				{
+					Friend->MoveIgnoreActorAdd(Other);
+					Other->MoveIgnoreActorAdd(Friend);
+				}
+			}
 			Friends.AddUnique(Friend);
 		}
 	}
@@ -252,6 +264,11 @@ void ABKDirector::Welcome()
 				Friends.Remove(Bot);
 				Bot->Destroy();
 			}
+		}
+		const ABKTale* Tale = ABKTale::Get(this);
+		if (At.IsZero() && Tale && Tale->GetTask())
+		{
+			At = Tale->GetTask()->Home + FVector(0, 0, 110);
 		}
 		if (At.IsZero() && NextCheckpoint > 1 && Checkpoints.IsValidIndex(NextCheckpoint - 1))
 		{
@@ -370,6 +387,142 @@ bool ABKDirector::FindSpawnPoint(float MinDistance, float MaxDistance, FVector& 
 	return false;
 }
 
+ABKInfected* ABKDirector::Put(EBKInfectedType InType, bool bHunting, const FVector& Point)
+{
+	if (Infected.Num() >= MaxAlive)
+	{
+		return nullptr;
+	}
+	const FTransform Spot(FRotator(0.0f, FMath::FRandRange(0.0f, 360.0f), 0.0f), Point + FVector(0, 0, 96.0f));
+	ABKInfected* New = GetWorld()->SpawnActorDeferred<ABKInfected>(ABKInfected::StaticClass(), Spot, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+	if (New)
+	{
+		New->Setup(InType, bHunting);
+		New->FinishSpawning(Spot);
+		if (!New->GetController())
+		{
+			New->SpawnDefaultController();
+		}
+		Infected.AddUnique(New);
+	}
+	return New;
+}
+
+void ABKDirector::Stock(double Now)
+{
+	if (Now < NextShop)
+	{
+		return;
+	}
+	if (NextShop <= 0.0)
+	{
+		TArray<FString> Rows;
+		FFileHelper::LoadFileToStringArray(Rows, *(FPaths::ProjectContentDir() / TEXT("Text/shops.txt")));
+		for (const FString& Line : Rows)
+		{
+			TArray<FString> W;
+			Line.ParseIntoArrayWS(W);
+			auto F = [&W](int32 i) { return W.IsValidIndex(i) ? FCString::Atod(*W[i]) : 0.0; };
+			if (W.Num() > 2 && W[0] == TEXT("S"))
+			{
+				Shops.AddDefaulted_GetRef().At = FVector(F(1), F(2), 100.0);
+			}
+			else if (W.Num() > 5 && W[0] == TEXT("I") && Shops.Num())
+			{
+				FShop::FThing& New = Shops.Last().Things.AddDefaulted_GetRef();
+				New.Item = static_cast<EBKItem>(FMath::Clamp(FCString::Atoi(*W[1]), 0, static_cast<int32>(EBKItem::Spade)));
+				New.At = FVector(F(2), F(3), F(4));
+				New.Yaw = static_cast<float>(F(5));
+			}
+			else if (W.Num() > 2 && W[0] == TEXT("Z") && Shops.Num())
+			{
+				Shops.Last().Dead.Add(FVector(F(1), F(2), 12.0));
+			}
+		}
+	}
+	NextShop = Now + 0.7;
+	for (FShop& It : Shops)
+	{
+		if (It.bFull)
+		{
+			continue;
+		}
+		const ABKHero* Near = BK::Closest(this, It.At);
+		if (!Near || FVector::Dist(Near->GetActorLocation(), It.At) > 8500.0)
+		{
+			continue;
+		}
+		It.bFull = true;
+		int32 Laid = 0;
+		for (const FShop::FThing& Thing : It.Things)
+		{
+			Laid += ABKPickup::Lay(GetWorld(), Thing.Item, Thing.At, Thing.Yaw, 190.0f) != nullptr;
+		}
+		for (const FVector& Spot : It.Dead)
+		{
+			Put(EBKInfectedType::Common, false, Spot);
+		}
+		UE_LOG(LogTemp, Display, TEXT("BirKun: a store is open, %d of %d things"), Laid, It.Things.Num());
+		break;		// one in a beat
+	}
+}
+
+void ABKDirector::Enlist(ABKCivil* It)
+{
+	Civils.AddUnique(It);
+}
+
+void ABKDirector::Lure(const FVector& Location, float Radius)
+{
+	for (ABKInfected* It : Infected)
+	{
+		if (IsValid(It) && FVector::DistSquared(It->GetActorLocation(), Location) < FMath::Square(Radius))
+		{
+			It->Hear(Location);
+		}
+	}
+}
+
+/** Out of the mall. A police car stands at the door, its boot is open */
+void ABKDirector::StartStreet(const FVector& Door)
+{
+	if (Checkpoints.Num())
+	{
+		Checkpoints[0] = Door;
+	}
+	NextCheckpoint = 1;
+	const double Now = GetWorld()->GetTimeSeconds();
+	NextHorde = Now + 50.0;
+	NextSpecial = Now + 40.0;
+	NextAmbient = Now + 1.0;
+	// nobody is left in the building
+	int32 Late = 0;
+	for (ABKFriend* It : Friends)
+	{
+		if (IsValid(It) && (It->IsDown() || FVector::Dist(It->GetActorLocation(), Door) > 2600.0))
+		{
+			It->Raise();
+			It->TeleportTo(Door + FVector(260.0 + 90.0 * (Late / 2), Late % 2 ? 110.0 : -110.0, 100.0), FRotator(0.0f, 180.0f, 0.0f));
+			++Late;
+		}
+	}
+	if (ABKTale* Tale = GetWorld()->SpawnActor<ABKTale>())
+	{
+		Tale->Start(FBKTask::Mall, false);
+	}
+}
+
+/** The patrol car at the exit of the mall, the doors are open and the guns are on the ground */
+void ABKDirector::LayGuns(const FVector& Door)
+{
+	GetWorld()->SpawnActor<ABKCar>(Door + FVector(-330.0f, 390.0f, 8.0f), FRotator(0.0f, 96.0f, 0.0f));
+	static const EBKItem Boot[] = { EBKItem::Smg, EBKItem::Shotgun, EBKItem::Carbine, EBKItem::Assault, EBKItem::Pistol, EBKItem::Medkit, EBKItem::Medkit, EBKItem::Grenade, EBKItem::Ammo, EBKItem::Ammo };
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Boot); ++i)
+	{
+		ABKPickup::Lay(GetWorld(), Boot[i], Door + FVector(-130.0f - 95.0f * (i / 5), -230.0f + 115.0f * (i % 5), 190.0f), 30.0f * i, 320.0f);
+	}
+}
+
 ABKInfected* ABKDirector::SpawnInfected(EBKInfectedType InType, bool bHunting, float MinDistance, float MaxDistance)
 {
 	FVector Point;
@@ -399,7 +552,8 @@ ABKInfected* ABKDirector::SpawnInfected(EBKInfectedType InType, bool bHunting, f
 bool ABKDirector::Rise(const FVector& At, float Yaw, int32 Seed, bool bRun)
 {
 	// a few places are left for those who come with the story
-	if (Infected.Num() >= MaxAlive - 6 || bVictory)
+	const ABKEvening* Evening = ABKEvening::Get(this);
+	if (Infected.Num() >= MaxAlive - 6 || bVictory || (Evening && Evening->IsActive()))
 	{
 		return false;
 	}
@@ -517,6 +671,10 @@ void ABKDirector::Citizens(double Now)
 		for (const ABKHero* Player : Heroes)
 		{
 			Near = FMath::Min(Near, IsValid(Player) ? FVector::Dist(It->GetActorLocation(), Player->GetActorLocation()) : 1.0e9);
+		}
+		if (It->bKept)
+		{
+			continue;		// the story looks after them
 		}
 		if (Near > 10500.0)
 		{
@@ -671,7 +829,9 @@ void ABKDirector::TeamReturn()
 		Countdown = -1;
 		NextCheckpoint = Checkpoints.Num() - 1;
 	}
-	const FVector Home = Checkpoints[FMath::Clamp(NextCheckpoint - 1, 0, Checkpoints.Num() - 1)];
+	const ABKEvening* Evening = ABKEvening::Get(this);
+	ABKTale* Tale = ABKTale::Get(this);
+	const FVector Home = Evening && Evening->IsActive() ? Evening->Home() : Tale && Tale->GetTask() ? Tale->Restart() : Checkpoints[FMath::Clamp(NextCheckpoint - 1, 0, Checkpoints.Num() - 1)];
 	int32 i = 0;
 	auto Spot = [&]() { const FVector At = Home + FVector(110.0f * (i % 3) - 110.0f, 110.0f * (i / 3), 110.0f); ++i; return At; };
 	for (ABKHero* It : Heroes)
@@ -705,7 +865,7 @@ void ABKDirector::TeamReturn()
 	HordeLeft = 0;
 	NextHorde = Now + 40.0;
 	NextSpecial = Now + 35.0;
-	Say(TEXT("Вы вернулись к последнему убежищу"), 4.0f);
+	Say(TEXT("Вы вернулись назад. Ещё раз!"), 4.0f);
 }
 
 void ABKDirector::Tick(float DeltaSeconds)
@@ -756,12 +916,30 @@ void ABKDirector::Tick(float DeltaSeconds)
 		}
 	}
 	Civils.RemoveAll([](const ABKCivil* It) { return !IsValid(It) || It->IsDead(); });
+	ABKTale* Tale = ABKTale::Get(this);
 	for (ABKCivil* It : Civils)
 	{
-		Targets.Add(It);
+		if (!It->bKept)
+		{
+			Targets.Add(It);
+		}
+	}
+	if (Tale)
+	{
+		for (ABKSoldier* It : Tale->GetTroops())
+		{
+			if (IsValid(It) && !It->IsDown())
+			{
+				Targets.Add(It);
+			}
+		}
 	}
 	Targets.Append(Echoes);
-	Citizens(Now);
+	ABKEvening* Evening = ABKEvening::Get(this);
+	if (!bMenu && !(Evening && Evening->IsActive()) && !(Hero.IsValid() && Hero->GetActorLocation().Z < -500.0))
+	{
+		Citizens(Now);
+	}
 
 	if (Heroes.IsEmpty())
 	{
@@ -789,6 +967,31 @@ void ABKDirector::Tick(float DeltaSeconds)
 		Objective = FString();
 		HordeLeft = 0;
 		return;
+	}
+	if (!bEveningAsked && Hero.IsValid() && Hero->GetPerson() >= 0)
+	{
+		// the story begins in the mall, not on the street
+		bEveningAsked = true;
+		const int32 From = CVarTale.GetValueOnGameThread() >= 0 ? CVarTale.GetValueOnGameThread() : Save->Step;
+		if (From >= FBKTask::Mall && FBKTask::All().Num() > FBKTask::Mall)
+		{
+			ClearFar(0.0f);
+			bGreeted = true;
+			Tale = GetWorld()->SpawnActor<ABKTale>();
+			Tale->Start(From, true);
+		}
+		else if (NextCheckpoint <= 1 && Save->Mall < 99 && CVarMall.GetValueOnGameThread() > 0)
+		{
+			ClearFar(0.0f);
+			for (ABKCivil* It : TArray<ABKCivil*>(Civils))
+			{
+				It->Destroy();
+			}
+			Civils.Reset();
+			Evening = GetWorld()->SpawnActor<ABKEvening>();
+			bGreeted = true;
+			Evening->Start(Save->Mall);
+		}
 	}
 	if (!bGreeted && Hero.IsValid() && !Hero->IsBusy())
 	{
@@ -847,30 +1050,51 @@ void ABKDirector::Tick(float DeltaSeconds)
 		}
 	}
 
-	UpdateProgress();
+	if (Evening && Evening->IsActive())
+	{
+		Evening->Work(Now);
+		return;
+	}
+	if (Tale)
+	{
+		Tale->Work(Now);
+	}
+	else
+	{
+		UpdateProgress();
+	}
 	if (bVictory)
 	{
 		return;
 	}
+	Stock(Now);
 
 	// remove the ones left far behind
 	ClearFar(11000.0f);
 
 	// wandering infected around the route
+	const bool bCalm = Tale && Tale->IsCalm();
+	const FBKTask* Task = Tale ? Tale->GetTask() : nullptr;
+	const bool bBusy = Task && Task->Wave > 0.0f;		// the task sends its own waves
 	if (Now >= NextAmbient)
 	{
 		NextAmbient = Now + 0.3;
-		if (Infected.Num() < 30)
+		if (Infected.Num() < (bCalm ? 12 : Tale ? 26 : 30))
 		{
-			SpawnInfected(EBKInfectedType::Common, false, 2000.0f, 7000.0f);
+			SpawnInfected(EBKInfectedType::Common, false, bCalm ? 4200.0f : 2000.0f, 7000.0f);
 		}
+	}
+	if (bCalm || bBusy)
+	{
+		NextHorde = FMath::Max(NextHorde, Now + 45.0);
+		NextSpecial = FMath::Max(NextSpecial, Now + (bCalm ? 30.0 : 12.0));
 	}
 
 	// hordes
 	if (Now >= NextHorde)
 	{
-		HordeLeft = (bFinale ? HordeSize + 4 : HordeSize) + 3 * (Heroes.Num() - 1);
-		NextHorde = Now + (bFinale ? 24.0 : FMath::FRandRange(60.0f, 85.0f));
+		HordeLeft = (bFinale ? HordeSize + 4 : Tale ? HordeSize * 2 / 3 : HordeSize) + 3 * (Heroes.Num() - 1);
+		NextHorde = Now + (bFinale ? 24.0 : Tale ? FMath::FRandRange(120.0f, 180.0f) : FMath::FRandRange(60.0f, 85.0f));
 		if (!bFinale)
 		{
 			Say(BKStory::Word(TEXT("Орда"), TEXT("Слышите? Они идут!")), 3.5f);
@@ -887,7 +1111,7 @@ void ABKDirector::Tick(float DeltaSeconds)
 	// special infected
 	if (Now >= NextSpecial)
 	{
-		NextSpecial = Now + FMath::FRandRange(38.0f, 55.0f);
+		NextSpecial = Now + (Tale ? FMath::FRandRange(60.0f, 95.0f) : FMath::FRandRange(38.0f, 55.0f));
 		SpawnInfected(FMath::RandBool() ? EBKInfectedType::Runner : EBKInfectedType::Strong, true, 2500.0f, 5500.0f);
 	}
 }

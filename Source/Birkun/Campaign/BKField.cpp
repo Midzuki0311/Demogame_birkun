@@ -3,6 +3,7 @@
 #include "BKField.h"
 
 #include "BKCampaign.h"
+#include "BKEvening.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -393,7 +394,8 @@ void ABKField::Crowd(float DT)
 	const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
 	const FVector Look = PC->PlayerCameraManager->GetCameraRotation().Vector();
 	ABKDirector* Director = ABKDirector::Get(this);
-	const bool bUnder = Eye.Z < -600.0;
+	const ABKEvening* Evening = ABKEvening::Get(this);
+	const bool bUnder = Eye.Z < -600.0 || (Evening && Evening->IsCalm());		// nobody is ill yet
 	const bool bServer = HasAuthority() && GetNetMode() != NM_Client;
 	const ABKHero* Me = PC->GetPawn() ? Cast<ABKHero>(PC->GetPawn()) : nullptr;
 	const bool bPrey = Me && Me->IsUp() && !Me->IsFlying() && Eye.Z < 2500.0;

@@ -198,6 +198,18 @@ public:
 	UPROPERTY()
 	int32 Pages = 0;
 
+	/** The task of the story, 0..59. The first ten are in the mall */
+	UPROPERTY()
+	int32 Step = 0;
+
+	/** The farthest task that was reached */
+	UPROPERTY()
+	int32 Best = 0;
+
+	/** The first chapter in the mall: 0 the evening has not begun, 99 over */
+	UPROPERTY()
+	int32 Mall = 0;
+
 	UPROPERTY()
 	int32 Quality = 2;
 
@@ -225,7 +237,7 @@ public:
 	void Write();
 };
 
-enum class EBKScreen : uint8 { None, Main, Pause, Settings, Help, Intro, Ending, Note, Net, Wait };
+enum class EBKScreen : uint8 { None, Main, Pause, Settings, Help, Intro, Ending, Note, Net, Wait, Chapters };
 
 struct FBKLine
 {
@@ -283,6 +295,9 @@ public:
 
 	/** Makes the infected start chasing */
 	void Alert();
+
+	/** The one who is hard to kill. Right after spawning, on the host */
+	void Giant() { HP *= 9.0f; HitDamage *= 1.5f; HuntSpeed *= 1.08f; }
 
 	/** Heard something: goes to look */
 	void Hear(const FVector& At);
@@ -419,8 +434,13 @@ public:
 
 	/** Sits in a car and gets out of it */
 	void Ride(AActor* Car, USceneComponent* Seat, const FVector& At);
+	void Sit(const FTransform& Chair);
 	void GetOff(const FVector& Where, float Yaw);
 	bool IsRiding() const { return bRiding; }
+
+	/** 254 his own gun, 255 bare hands, otherwise a thing to hit with */
+	void Arm(uint8 What);
+	bool HasGun() const { return Blade == 254; }
 	EBKFriend GetWho() const { return Who; }
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
@@ -431,10 +451,13 @@ protected:
 
 	virtual void BeginPlay() override;
 
-	void Think();
+	virtual void Think();
 	void Shoot();
 	void SetDown(bool bNewDown);
-	void Suit();
+	virtual void Suit();
+
+	/** Whom or what he keeps to when there is no way for the navigation */
+	virtual bool Lead(FVector& Out, float& Stop, float& Aside) const;
 	virtual void EndPlay(const EEndPlayReason::Type Why) override;
 
 	UFUNCTION()
@@ -487,9 +510,27 @@ protected:
 	UPROPERTY(ReplicatedUsing=OnRep_Riding)
 	bool bRiding = false;
 
+	UPROPERTY(ReplicatedUsing=OnRep_Blade)
+	uint8 Blade = 254;
+
+	UFUNCTION()
+	void OnRep_Blade();
+
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastSwing(bool bHit);
+
+	void Strike();
+
 	bool bFaceOn = false;
 	bool bSuited = false;
 	double ApartAt = 0.0;		// since when the player is on another floor
+	FVector HeldSpot = FVector::ZeroVector;	// where he could not go further
+	double HeldAt = 0.0;
+	int32 Held = 0;
+	TWeakObjectPtr<AActor> Chased;		// whom he goes to now
+	double ChasedAt = 0.0;
+	float ChasedNear = 0.0f;
+	void Chase(AActor* Whom, float Near);
 	bool bOffRoad = false;
 	int32 GunId = 2;
 	int32 Mag = 30;
@@ -622,6 +663,32 @@ public:
 	int32 GetMag() const;
 	int32 GetReserve() const;
 	int32 GetGrenades() const { return Grenades; }
+	const FBKBlade* GetBlade() const { return Blade.Id >= 0 ? &FBKBlade::Get(Blade.Id) : nullptr; }
+	int32 GetBladeUses() const { return Blade.Mag; }
+	bool HoldsThing() const { return Show.Item != 255 && Show.Item != 102; }
+	int32 GetShown() const { return Show.Item; }
+
+	// ---- the phone
+	bool IsPhoneOut() const { return bPhone; }
+	void TakePhone(bool bOut);
+	/** 0 desktop, 1 map, 2 calls, 3 messages, 4 tasks, 5 notes */
+	int32 PhonePage = 0;
+	int32 PhonePick = 0;
+	int32 PhoneScroll = 0;
+	float PhoneAlpha = 0.0f;
+	/** Who is called, and when it began. Real time */
+	FString PhoneName;
+	double PhoneAt = 0.0;
+	bool bPhoneTalks = false;
+	bool bPhoneFar = false;
+	int32 PhoneRows = 6;
+
+	UPROPERTY(Transient)
+	class UTextureRenderTarget2D* Glass = nullptr;
+	bool IsArmed() const { return Blade.Id >= 0 || Guns[0].Id >= 0 || Guns[1].Id >= 0; }
+
+	/** Nothing in the pockets: an ordinary evening */
+	void Strip();
 	int32 GetMedkits() const { return Medkits; }
 
 	UFUNCTION(Client, Reliable)
@@ -650,7 +717,7 @@ public:
 
 protected:
 
-	enum class EDo : uint8 { Nothing, Equip, Reload, Shove, Throw, Heal };
+	enum class EDo : uint8 { Nothing, Equip, Reload, Shove, Throw, Heal, Swing, Toss, Spray };
 
 	struct FSlot
 	{
@@ -682,9 +749,23 @@ protected:
 	UFUNCTION(Server, Reliable)
 	void ServerDrop(EBKItem Item, int32 Mag, int32 Reserve, FVector_NetQuantize At, FVector_NetQuantize Velocity);
 	UFUNCTION(Server, Reliable)
+	void ServerSwing(const TArray<FBKHit>& Hits, uint8 BladeId);
+	UFUNCTION(Server, Reliable)
+	void ServerFoam(FVector_NetQuantizeNormal Look);
+	UFUNCTION(Server, Reliable)
+	void ServerToss(uint8 BladeId, int32 Uses, FVector_NetQuantize At, FVector_NetQuantize Velocity);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastFoam(FVector_NetQuantizeNormal Look);
+	UFUNCTION(Server, Reliable)
 	void ServerUse(ABKUse* Thing);
 	UFUNCTION(Server, Reliable)
 	void ServerLeave();
+	UFUNCTION(Server, Reliable)
+	void ServerCall(const FString& Name);
+	UFUNCTION(Server, Reliable)
+	void ServerAnswer();
+	UFUNCTION(Server, Reliable)
+	void ServerPhoneOut();
 	UFUNCTION(Server, Reliable)
 	void ServerMetro(ABKMetro* To);
 	UFUNCTION(Server, Reliable)
@@ -725,7 +806,10 @@ protected:
 	void TurnHead(APlayerController* PC);
 
 	void Keys(APlayerController* PC, float DeltaSeconds);
+	void LookFor(const APlayerController* PC);
 	void MetroKeys(const APlayerController* PC);
+	void PhoneKeys(const APlayerController* PC);
+	bool bPhone = false;
 	void Ride(ABKMetro* To);
 	void Pace(float DeltaSeconds);
 	void Hands(float DeltaSeconds);
@@ -802,9 +886,19 @@ protected:
 	TWeakObjectPtr<ABKCar> Car;
 	int32 Seat = 0;
 	friend class ABKHUD;
+	friend class ABKTest;
 	TWeakObjectPtr<ABKMetro> Metro;
 
 	FSlot Guns[2];
+	FSlot Blade;			// what he hits with
+	int32 Swings = 0;
+	double NextFoam = 0.0;
+	double NextPuff = 0.0;
+	void Blow();
+	void HoldAny();
+	void Wear(int32 Much);
+	bool Has(int32 Slot) const;
+	static constexpr int32 Slots = 5;
 	int32 Grenades = 0;
 	int32 Medkits = 0;
 	int32 Held = 0;
@@ -872,6 +966,8 @@ UCLASS()
 class BIRKUN_API ABKDirector : public AActor
 {
 	GENERATED_BODY()
+	friend class ABKTale;
+	friend class ABKHUD;
 
 public:
 
@@ -929,6 +1025,25 @@ public:
 	void AddEcho(AActor* Echo) { Echoes.Add(Echo); }
 	void OnInfectedDied(ABKInfected* Who);
 	void AlertAround(const FVector& Location, float Radius);
+
+	/** A noise that nobody is seen at: they go to look */
+	void Lure(const FVector& Location, float Radius);
+
+	/** One of them exactly here */
+	ABKInfected* Put(EBKInfectedType Type, bool bHunting, const FVector& Floor);
+	void Enlist(ABKCivil* It);
+	void LayGuns(const FVector& Door);
+	int32 GetMaxAlive() const { return MaxAlive; }
+
+	/** Talks by the name of the part in the file of the story */
+	void Speak(const FString& Part);
+	void Announce(const FString& Text, float Seconds = 5.0f) { Say(Text, Seconds); }
+
+	/** The first chapter is over: the street */
+	void StartStreet(const FVector& Door);
+
+	/** A scene with its own camera goes on */
+	bool bScene = false;
 
 	/** Removes the infected that stayed too far away */
 	void ClearFar(float Distance);
@@ -1033,6 +1148,7 @@ protected:
 	bool bFriendsCame = false;
 	double WipedAt = 0.0;
 	bool bGreeted = false;
+	bool bEveningAsked = false;
 
 	UPROPERTY()
 	TWeakObjectPtr<ABKHero> Hero;
@@ -1054,6 +1170,24 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type Why) override;
 	TArray<TWeakObjectPtr<AActor>> Targets;
 	TArray<TWeakObjectPtr<AActor>> Echoes;
+
+	/** A store of the city: things and the dead appear in it when the players come near */
+	struct FShop
+	{
+		struct FThing
+		{
+			EBKItem Item = EBKItem::Medkit;
+			FVector At = FVector::ZeroVector;
+			float Yaw = 0.0f;
+		};
+		FVector At = FVector::ZeroVector;
+		TArray<FThing> Things;
+		TArray<FVector> Dead;
+		bool bFull = false;
+	};
+	TArray<FShop> Shops;
+	double NextShop = 0.0;
+	void Stock(double Now);
 	TArray<TWeakObjectPtr<ABKInfected>> Bodies;
 
 	int32 NextCheckpoint = 1;
@@ -1087,6 +1221,7 @@ protected:
 	bool bOwnFont = false;
 	void DrawCompass(const ABKDirector* Director, float W, float S);
 	void DrawMap(const ABKDirector* Director, const ABKHero* Me, float W, float H, float S);
+	void LoadChart();
 
 	struct FMark
 	{
@@ -1113,5 +1248,13 @@ protected:
 	FVector2D LastMouse = FVector2D::ZeroVector;
 	bool bInk = false;
 	void DrawGuns(const ABKHero* Hero, float W, float H, float S);
+	void DrawTale(const ABKDirector* Director, float W, float H, float S);
+	void DrawPhone(ABKHero* Hero, const ABKDirector* Director);
+	void DrawChart(const ABKDirector* Director, const ABKHero* Me, float X, float Y, float Wide, float High, double View, bool bAll);
+	void Route(const ABKDirector* Director, const ABKHero* Me);
+	TArray<FVector2D> Trail;
+	FVector WayTo = FVector::ZeroVector;
+	double WayAt = 0.0;
+	double WayLong = 0.0;
 	void DrawMetro(const ABKHero* Hero, float W, float H, float S);
 };

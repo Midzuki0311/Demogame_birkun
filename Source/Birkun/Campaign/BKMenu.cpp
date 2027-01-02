@@ -5,7 +5,9 @@
 #include "Components/PointLightComponent.h"
 
 #include "AudioDevice.h"
+#include "BKLife.h"
 #include "BKNet.h"
+#include "BKTale.h"
 #include "BKRide.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "HAL/PlatformProcess.h"
@@ -51,6 +53,14 @@ namespace
 	int32 PageCount()
 	{
 		return FMath::Clamp(BKStory::Part(TEXT("Листы")).Num(), 1, 30);
+	}
+
+	/** Where the saved game stands */
+	FString Where(const UBKSave* Save)
+	{
+		const TArray<FBKTask>& All = FBKTask::All();
+		const int32 Id = Save->Step > 0 ? Save->Step : Save->Mall > 0 ? FMath::Clamp(Save->Mall, 1, 7) - 1 : 0;
+		return All.IsValidIndex(Id) ? FString::Printf(TEXT("Глава %d.%d  %s"), All[Id].Chapter, All[Id].Number, *All[Id].Title) : FString(TEXT("Сити Молл"));
 	}
 
 	const TCHAR* const Levels[4] = { TEXT("Низко"), TEXT("Средне"), TEXT("Высоко"), TEXT("Кино") };
@@ -202,7 +212,7 @@ void ABKDirector::Open(EBKScreen New)
 	{
 		UGameplayStatics::SetGamePaused(this, bFreeze);
 	}
-	ShowCursor(New == EBKScreen::Main || New == EBKScreen::Pause || New == EBKScreen::Settings || New == EBKScreen::Help || New == EBKScreen::Net || New == EBKScreen::Wait);
+	ShowCursor(New == EBKScreen::Main || New == EBKScreen::Pause || New == EBKScreen::Settings || New == EBKScreen::Help || New == EBKScreen::Net || New == EBKScreen::Wait || New == EBKScreen::Chapters);
 	APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0);
 	if (New == EBKScreen::Main || New == EBKScreen::Net || New == EBKScreen::Wait)
 	{
@@ -245,6 +255,11 @@ void ABKDirector::Boot()
 	{
 		Save->Nick = TEXT("Player");
 	}
+	if (Save->Step == 0 && (Save->Mall >= 99 || Save->Place > 1))
+	{
+		Save->Step = FBKTask::Mall;		// a game of the older version: from the exit of the mall
+	}
+	Save->Best = FMath::Max(Save->Best, Save->Step);
 	ApplySettings();
 	if (GetNetMode() == NM_Client)
 	{
@@ -270,6 +285,8 @@ void ABKDirector::Begin(bool bSkip)
 {
 	Save->Place = 1;
 	Save->Pages = 0;
+	Save->Mall = 0;
+	Save->Step = 0;
 	Save->Write();
 	Open(bSkip ? EBKScreen::None : EBKScreen::Intro);
 }
@@ -343,7 +360,11 @@ int32 ABKDirector::CountPages() const
 void ABKDirector::TalkAt(int32 Place)
 {
 	const int32 Last = Checkpoints.Num() - 1;
-	const FString Name = Place >= 100 ? FString::Printf(TEXT("Разговор ворота %d"), Place - 99) : Place >= Last ? FString(TEXT("Разговор метро")) : FString::Printf(TEXT("Разговор %d"), FMath::Max(0, Place));
+	Speak(Place >= 100 ? FString::Printf(TEXT("Разговор ворота %d"), Place - 99) : Place >= Last ? FString(TEXT("Разговор метро")) : FString::Printf(TEXT("Разговор %d"), FMath::Max(0, Place)));
+}
+
+void ABKDirector::Speak(const FString& Name)
+{
 	for (const FString& Line : BKStory::Part(Name))
 	{
 		FString Who, Text;
@@ -363,9 +384,10 @@ void ABKDirector::Act(int32 Item)
 		{
 		case 0: Open(EBKScreen::None); Resume(); break;
 		case 1: Begin(false); break;
-		case 2: Open(EBKScreen::Net); break;
-		case 3: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
-		case 4: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
+		case 2: Open(EBKScreen::Chapters); break;
+		case 3: Open(EBKScreen::Net); break;
+		case 4: Back = EBKScreen::Main; Open(EBKScreen::Settings); break;
+		case 5: Back = EBKScreen::Main; Open(EBKScreen::Help); break;
 		default: UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false); break;
 		}
 		return;
@@ -512,13 +534,13 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		Text(BKStory::Word(TEXT("Название"), TEXT("БИР КУН")), 110 * S, 150 * S, 76, Paper);
 		DrawRect(Blood, 114 * S, 286 * S, 330 * S, 4 * S);
 		Text(BKStory::Word(TEXT("Подпись"), TEXT("Один день, который всё изменил")), 114 * S, 302 * S, 15, Dim, false, false);
-		const bool bSaved = Director->Save && Director->Save->Place > 1;
-		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Играть с друзьями"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 62, 25, bSaved ? -1 : 0);
+		const bool bSaved = Director->Save && (Director->Save->Step > 0 || Director->Save->Mall > 0);
+		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Новая игра"), TEXT("Главы"), TEXT("Играть с друзьями"), TEXT("Настройки"), TEXT("Управление"), TEXT("Выход") }, 122 * S, 420 * S, 62, 25, bSaved ? -1 : 0);
 		if (bSaved)
 		{
-			Text(FString::Printf(TEXT("Убежище %d.  Записи доктора: %d из %d"), Director->Save->Place - 1, Director->CountPages(), PageCount()), 122 * S, 386 * S, 12, Warm, false, false);
+			Text(FString::Printf(TEXT("%s.  Записи доктора: %d из %d"), *Where(Director->Save), Director->CountPages(), PageCount()), 122 * S, 386 * S, 12, Warm, false, false);
 		}
-		Text(TEXT("Версия 0.4.  План города: © OpenStreetMap contributors (ODbL).  Car Concept: © Darmstadt Graphics Group (CC BY 4.0).  Звуки: thanvannispen, creativeheroes, jwoo4life, ripple182 (CC BY 3.0)"), 114 * S, H - 60 * S, 11, Dim, false, false);
+		Text(TEXT("Версия 0.6.  План города: © OpenStreetMap contributors (ODbL).  Car Concept: © Darmstadt Graphics Group (CC BY 4.0).  Звуки: thanvannispen, creativeheroes, jwoo4life, ripple182 (CC BY 3.0)"), 114 * S, H - 60 * S, 11, Dim, false, false);
 		if (!BKLan::Trouble.IsEmpty())
 		{
 			Text(BKLan::Trouble, 122 * S, H - 120 * S, 16, FLinearColor(1.0f, 0.4f, 0.3f), false, false);
@@ -553,7 +575,7 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 	{
 		DrawRect(FLinearColor(0, 0, 0, 0.62f), 0, 0, W, H);
 		Text(Director->IsShared() ? TEXT("МЕНЮ (игра идёт)") : TEXT("ПАУЗА"), 110 * S, 170 * S, 46, Paper);
-		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("С последнего убежища"), TEXT("Настройки"), TEXT("Управление"), TEXT("В главное меню"), TEXT("Выход из игры") }, 122 * S, 320 * S, 66, 25, -1);
+		const int32 Done = Menu(Director, { TEXT("Продолжить"), TEXT("Задание сначала"), TEXT("Настройки"), TEXT("Управление"), TEXT("В главное меню"), TEXT("Выход из игры") }, 122 * S, 320 * S, 66, 25, -1);
 		if (bBackKey && bOld)
 		{
 			Director->Open(EBKScreen::None);
@@ -561,6 +583,64 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 		else if (Done != INDEX_NONE)
 		{
 			Director->Act(Done);
+		}
+		return true;
+	}
+
+	case EBKScreen::Chapters:
+	{
+		DrawRect(FLinearColor(0, 0, 0, 0.72f), 0, 0, W, H);
+		const TArray<FBKTask>& All = FBKTask::All();
+		const int32 Far = BKOwner::MayFly() ? All.Num() - 1 : FMath::Min(Director->Save->Best, All.Num() - 1);
+		if (Director->Slide == 0)
+		{
+			Text(TEXT("ГЛАВЫ"), 110 * S, 130 * S, 46, Paper);
+			TArray<FString> Items;
+			for (int32 i = 1; i <= 6; ++i)
+			{
+				Items.Add((i - 1) * 10 <= Far ? FString::Printf(TEXT("%d.  %s"), i, *FBKTask::Chapter_(i)) : FString::Printf(TEXT("%d.  (ещё закрыта)"), i));
+			}
+			Items.Add(TEXT("Назад"));
+			const int32 Done = Menu(Director, Items, 122 * S, 270 * S, 68, 26, -1);
+			if ((bBackKey && bOld) || Done == 6)
+			{
+				Director->Open(EBKScreen::Main);
+			}
+			else if (Done != INDEX_NONE && Done * 10 <= Far)
+			{
+				Director->Slide = Done + 1;
+				Director->Pick = 0;
+				Director->ScreenAt = GetWorld()->GetRealTimeSeconds();
+			}
+		}
+		else
+		{
+			const int32 First = (Director->Slide - 1) * 10;
+			Text(FString::Printf(TEXT("ГЛАВА %d"), Director->Slide), 110 * S, 90 * S, 42, Paper);
+			Text(FBKTask::Chapter_(Director->Slide), 114 * S, 164 * S, 18, Warm, false, false);
+			TArray<FString> Items;
+			for (int32 i = 0; i < 10 && All.IsValidIndex(First + i); ++i)
+			{
+				Items.Add(First + i <= Far ? FString::Printf(TEXT("%d.%d  %s"), Director->Slide, i + 1, *All[First + i].Title) : FString::Printf(TEXT("%d.%d  ..."), Director->Slide, i + 1));
+			}
+			Items.Add(TEXT("Назад"));
+			const int32 Done = Menu(Director, Items, 122 * S, 230 * S, 58, 21, -1);
+			if ((bBackKey && bOld) || Done == Items.Num() - 1)
+			{
+				Director->Slide = 0;
+				Director->Pick = First / 10;
+				Director->ScreenAt = GetWorld()->GetRealTimeSeconds();
+			}
+			else if (Done != INDEX_NONE && First + Done <= Far)
+			{
+				UBKSave* Save = Director->Save;
+				Save->Place = 1;
+				Save->Step = First > 0 ? First + Done : 0;
+				Save->Mall = First > 0 ? 99 : Done < 4 ? 0 : FMath::Min(Done + 1, 7);
+				Save->Write();
+				Director->Open(EBKScreen::None);
+				Director->Resume();
+			}
 		}
 		return true;
 	}
@@ -616,11 +696,12 @@ bool ABKHUD::DrawScreen(ABKDirector* Director)
 			{ TEXT("R, V, G"), TEXT("перезарядить, толкнуть, выбросить оружие") },
 			{ TEXT("1 2 3 4, Q, колесо"), TEXT("выбрать оружие, гранату, аптечку") },
 			{ TEXT("E"), TEXT("взять, сесть в машину, войти в метро, прочитать записку") },
+			{ TEXT("Tab"), TEXT("телефон: карта с маршрутом, звонки, сообщения, задания") },
 			{ TEXT("T, M"), TEXT("фонарь, карта города") },
 			{ TEXT("X"), TEXT("бросить телефон: шум отвлекает заражённых") },
 			{ TEXT("Esc или P"), TEXT("пауза") }
 		};
-		float Y = 260 * S;
+		float Y = 240 * S;
 		for (const auto& Row : Keys)
 		{
 			Text(Row[0], 122 * S, Y, 17, Warm, false, false);
@@ -766,9 +847,10 @@ void ABKHUD::DrawNet(ABKDirector* Director, bool bBackKey)
 
 	const TArray<FBKFound> Games = BKLan::Found();
 	const bool bCursor = FMath::Fmod(GetWorld()->GetRealTimeSeconds(), 1.0) < 0.55;
+	const bool bHas = Save->Step > 0 || Save->Mall > 0;
 	TArray<FString> Items = {
 		TEXT("Создать игру с начала"),
-		Save->Place > 1 ? TEXT("Создать игру с последнего убежища") : TEXT("(последнего убежища пока нет)"),
+		bHas ? FString::Printf(TEXT("Продолжить: %s"), *Where(Save)) : FString(TEXT("(сохранения пока нет)")),
 		FString::Printf(TEXT("Моё имя:  %s%s"), *Save->Nick, Director->Typing == 1 && bCursor ? TEXT("_") : TEXT("")),
 		FString::Printf(TEXT("Адрес друга:  %s%s"), Save->Address.IsEmpty() && Director->Typing != 2 ? TEXT("нажмите и введите") : *Save->Address, Director->Typing == 2 && bCursor ? TEXT("_") : TEXT("")),
 		TEXT("Войти по адресу"),
@@ -796,7 +878,7 @@ void ABKHUD::DrawNet(ABKDirector* Director, bool bBackKey)
 		}
 		return;
 	}
-	Done = Menu(Director, Items, 122 * S, 260 * S, 62, 23, Save->Place > 1 ? -1 : 1);
+	Done = Menu(Director, Items, 122 * S, 260 * S, 62, 23, bHas ? -1 : 1);
 
 	float Y = 260 * S;
 	const float X = W * 0.60f;

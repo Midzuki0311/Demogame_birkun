@@ -25,7 +25,21 @@ public:
 
 	ABKCivil();
 
-	void Setup();
+	void Setup(int32 InSeed = 0);
+
+	/** An ordinary evening: 1 walks, 2 sits, 3 stands, 4 the wounded guard, 0 runs for his life */
+	void Settle(uint8 InMood);
+	uint8 GetMood() const { return Mood; }
+	int32 GetSeed() const { return Seed; }
+
+	/** Falls and soon gets up as one of them */
+	void Doom(float Seconds);
+
+	/** An actor of the scene: looks are ready, he does nothing by himself */
+	bool bPuppet = false;
+
+	/** Belongs to the story: nobody bites him and he does not go away */
+	bool bKept = false;
 	bool IsDead() const { return bDead; }
 
 	virtual void Tick(float DeltaSeconds) override;
@@ -37,6 +51,7 @@ protected:
 	virtual void BeginPlay() override;
 
 	void Think();
+	void Follow();
 	void Run(const FVector& From);
 	void Fall();
 
@@ -55,6 +70,14 @@ protected:
 
 	UPROPERTY(ReplicatedUsing=OnRep_Dead)
 	bool bDead = false;
+
+	UPROPERTY(ReplicatedUsing=OnRep_Mood)
+	uint8 Mood = 0;
+
+	UFUNCTION()
+	void OnRep_Mood();
+
+	double RestUntil = 0.0;
 
 	/** Sits in a corner and shakes */
 	UPROPERTY(Replicated)

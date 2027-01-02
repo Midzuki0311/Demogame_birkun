@@ -31,6 +31,8 @@
 #include "InputCoreTypes.h"
 #include "Components/AudioComponent.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Materials/MaterialInterface.h"
 #include "NavigationSystem.h"
 
@@ -55,6 +57,11 @@ namespace BKHand
 	}
 }
 
+static TAutoConsoleVariable<float> CVarPhoneX(TEXT("bk.PhoneX"), 40.0f, TEXT("The phone: from the eyes"));
+static TAutoConsoleVariable<float> CVarPhoneS(TEXT("bk.PhoneS"), 1.3f, TEXT("The phone: size in the own hand"));
+static TAutoConsoleVariable<float> CVarPhoneT(TEXT("bk.PhoneT"), 72.0f, TEXT("The phone: how the forearm stands"));
+static TAutoConsoleVariable<float> CVarPhoneY(TEXT("bk.PhoneY"), 7.0f, TEXT("The phone: to the right"));
+static TAutoConsoleVariable<float> CVarPhoneZ(TEXT("bk.PhoneZ"), -8.0f, TEXT("The phone: up"));
 static TAutoConsoleVariable<float> CVarGunX(TEXT("bk.GunX"), 41.0f, TEXT("long gun from the hip: forward"));
 static TAutoConsoleVariable<float> CVarGunY(TEXT("bk.GunY"), 12.5f, TEXT("long gun from the hip: right"));
 static TAutoConsoleVariable<float> CVarGunZ(TEXT("bk.GunZ"), -18.0f, TEXT("long gun from the hip: up"));
@@ -279,12 +286,16 @@ FString ABKHero::GetHeldName() const
 	{
 		return Gun->Name;
 	}
+	if (Held == 4 && Blade.Id >= 0)
+	{
+		return FBKBlade::Get(Blade.Id).Name;
+	}
 	return Held == 2 && Grenades > 0 ? TEXT("Граната") : Held == 3 && Medkits > 0 ? TEXT("Аптечка") : TEXT("Пустые руки");
 }
 
 int32 ABKHero::GetMag() const
 {
-	return GetGun() ? Guns[Held].Mag : Held == 2 ? Grenades : Held == 3 ? Medkits : 0;
+	return Held == 4 ? Blade.Mag : GetGun() ? Guns[Held].Mag : Held == 2 ? Grenades : Held == 3 ? Medkits : 0;
 }
 
 int32 ABKHero::GetReserve() const
@@ -292,13 +303,64 @@ int32 ABKHero::GetReserve() const
 	return GetGun() ? Guns[Held].Reserve : 0;
 }
 
-void ABKHero::Hold(int32 Slot)
+bool ABKHero::Has(int32 Slot) const
 {
-	if (Slot < 2 && Guns[Slot].Id < 0)
+	return Slot < 2 ? Guns[Slot].Id >= 0 : Slot == 2 ? Grenades > 0 : Slot == 3 ? Medkits > 0 : Blade.Id >= 0;
+}
+
+/** The best of what is left */
+void ABKHero::HoldAny()
+{
+	for (const int32 Slot : { 0, 1, 4, 2, 3 })
+	{
+		if (Has(Slot))
+		{
+			Hold(Slot);
+			return;
+		}
+	}
+	Doing = EDo::Nothing;
+	ShowHeld();
+}
+
+void ABKHero::Strip()
+{
+	Guns[0] = Guns[1] = Blade = FSlot();
+	Grenades = Medkits = 0;
+	Held = 4;
+	LastHeld = 4;
+	bPhone = false;
+	Doing = EDo::Nothing;
+	ShowHeld();
+}
+
+/** Things are not made for this: after some blows they break */
+void ABKHero::Wear(int32 Much)
+{
+	if (Blade.Id < 0 || Much <= 0)
 	{
 		return;
 	}
-	if ((Slot == 2 && Grenades <= 0) || (Slot == 3 && Medkits <= 0))
+	Blade.Mag -= Much;
+	if (Blade.Mag > 0)
+	{
+		return;
+	}
+	const FBKBlade& Spec = FBKBlade::Get(Blade.Id);
+	BKAsset::Play2D(this, Spec.Kind == 3 ? TEXT("Bottle") : TEXT("HitWoodA"), 0.9f, 0.8f);
+	if (ABKFx* Fx = ABKFx::Get(this))
+	{
+		const FVector At = GetFirstPersonCameraComponent()->GetComponentLocation() + GetControlRotation().Vector() * 70.0f;
+		Fx->Chips(At, FVector::UpVector, 9, Spec.Kind == 3 ? FLinearColor(0.02f, 0.07f, 0.03f) : Spec.Kind == 1 ? FLinearColor(0.35f, 0.2f, 0.1f) : FLinearColor(0.3f, 0.3f, 0.3f), 2.6f, Spec.Kind == 3, 240.0f);
+	}
+	Tell(Spec.Kind == 3 ? FString(TEXT("Бутылка разбилась")) : FString::Printf(TEXT("%s: сломалось"), Spec.Name));
+	Blade = FSlot();
+	HoldAny();
+}
+
+void ABKHero::Hold(int32 Slot)
+{
+	if (!Has(Slot))
 	{
 		return;
 	}
@@ -307,13 +369,45 @@ void ABKHero::Hold(int32 Slot)
 		LastHeld = Held;
 	}
 	Held = Slot;
+	bPhone = false;
 	ShowHeld();
 	Begin(EDo::Equip, 0.42f);
 	BKAsset::Play2D(this, TEXT("Equip"), 0.45f, FMath::FRandRange(0.95f, 1.05f));
 }
 
+/** The glass looks at the one who holds it */
+static void SeatPhone(USceneComponent* Thing, float Scale)
+{
+	FBKGun::Seat(Thing, nullptr);
+	Thing->SetRelativeTransform(FTransform(FRotationMatrix::MakeFromXZ(FVector(0, 0, -1), FVector(0, 1, 0)).ToQuat(), FVector(0.4f, 4.6f * Scale, 1.5f + 1.5f * Scale), FVector(Scale)) * Thing->GetRelativeTransform());
+}
+
 void ABKHero::ShowHeld()
 {
+	if (bPhone)
+	{
+		UStaticMesh* Body = BKAsset::Mesh(TEXT("/Game/Birkun/Army/SM_AR_Phone"));
+		HandModel->SetStaticMesh(Body);
+		BodyModel->SetStaticMesh(Body);
+		const int32 Slot = HandModel->GetMaterialIndex(FName("AR_Screen"));
+		if (UMaterialInterface* Skin = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Birkun/Army/M_AR_Screen.M_AR_Screen"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+		{
+			if (UMaterialInstanceDynamic* Lit = HandModel->CreateDynamicMaterialInstance(FMath::Max(0, Slot), Skin))
+			{
+				Lit->SetTextureParameterValue(FName("Picture"), Glass);
+			}
+		}
+		Show.Item = 102;
+		SeatPhone(HandModel, CVarPhoneS.GetValueOnGameThread());
+		SeatPhone(BodyModel, 1.0f);
+		GetFirstPersonMesh()->SetVisibility(true, true);
+		HandModel->SetVisibility(true);
+		Spark->SetVisibility(false);
+		Bloom = 0.0f;
+		return;
+	}
+	HandModel->EmptyOverrideMaterials();
+	HandModel->SetRelativeScale3D(FVector::OneVector);
 	FString Path;
 	if (const FBKGun* Gun = GetGun())
 	{
@@ -328,9 +422,13 @@ void ABKHero::ShowHeld()
 	{
 		Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit");
 	}
+	else if (Held == 4 && Blade.Id >= 0)
+	{
+		Path = FBKBlade::Get(Blade.Id).Path();
+	}
 	UStaticMesh* Model = Path.IsEmpty() ? nullptr : BKAsset::Mesh(Path);
 	HandModel->SetStaticMesh(Model);
-	Show.Item = !Model ? 255 : Held < 2 ? static_cast<uint8>(Guns[Held].Id) : static_cast<uint8>(Held + 98);		// 100 grenade, 101 medkit
+	Show.Item = !Model ? 255 : Held < 2 ? static_cast<uint8>(Guns[Held].Id) : Held == 4 ? static_cast<uint8>(110 + Blade.Id) : static_cast<uint8>(Held + 98);		// 100 grenade, 101 medkit, 110 and more: things to hit with
 	BodyModel->SetStaticMesh(Model);
 	FBKGun::Seat(HandModel, GetGun());
 	FBKGun::Seat(BodyModel, GetGun());
@@ -342,10 +440,10 @@ void ABKHero::ShowHeld()
 
 void ABKHero::Cycle(int32 Way)
 {
-	for (int32 i = 1; i <= 3; ++i)
+	for (int32 i = 1; i < Slots; ++i)
 	{
-		const int32 Slot = ((Held + Way * i) % 4 + 4) % 4;
-		if ((Slot < 2 && Guns[Slot].Id >= 0) || (Slot == 2 && Grenades > 0) || (Slot == 3 && Medkits > 0))
+		const int32 Slot = ((Held + Way * i) % Slots + Slots) % Slots;
+		if (Has(Slot))
 		{
 			Hold(Slot);
 			return;
@@ -398,6 +496,11 @@ void ABKHero::Drop()
 		PutDown(EBKItem::Medkit, 1, 0, true);
 		--Medkits;
 	}
+	else if (Held == 4 && Blade.Id >= 0)
+	{
+		PutDown(FBKBlade::Item(Blade.Id), Blade.Mag, 0, true);
+		Blade = FSlot();
+	}
 	else
 	{
 		return;
@@ -407,16 +510,7 @@ void ABKHero::Drop()
 	{
 		return;
 	}
-	for (const int32 Slot : { 0, 1, 2, 3 })
-	{
-		if (Slot != Held && ((Slot < 2 && Guns[Slot].Id >= 0) || (Slot == 2 && Grenades > 0) || (Slot == 3 && Medkits > 0)))
-		{
-			Hold(Slot);
-			return;
-		}
-	}
-	Doing = EDo::Nothing;
-	ShowHeld();
+	HoldAny();
 }
 
 bool ABKHero::Wants(const ABKPickup* From)
@@ -431,6 +525,12 @@ bool ABKHero::Wants(const ABKPickup* From)
 		if (Guns[0].Id >= 0)
 		{
 			Guns[0].Reserve = FBKGun::Get(Guns[0].Id).Reserve;
+			BKAsset::Play2D(this, TEXT("Ammo"), 0.7f);
+			Tell(TEXT("Патроны пополнены"));
+		}
+		else if (Guns[1].Id >= 0 && Guns[1].Reserve >= 0)
+		{
+			Guns[1].Reserve = FMath::Max(Guns[1].Reserve, 60);
 			BKAsset::Play2D(this, TEXT("Ammo"), 0.7f);
 			Tell(TEXT("Патроны пополнены"));
 		}
@@ -463,10 +563,20 @@ bool ABKHero::Wants(const ABKPickup* From)
 	default:
 		break;
 	}
+	if (FBKBlade::Is(From->Item))
+	{
+		const int32 Kind = FBKBlade::Of(From->Item);
+		if (Blade.Id == Kind && Blade.Mag >= (From->Mag > 0 ? From->Mag : FBKBlade::Get(Kind).Uses))
+		{
+			Tell(TEXT("Такое уже в руках"));
+			return false;
+		}
+		return true;
+	}
 	const int32 Id = static_cast<int32>(From->Item);
 	const FBKGun& Gun = FBKGun::Get(Id);
 	const FSlot& Place = Guns[Gun.Slot];
-	if (Place.Id == Id && (Gun.Reserve < 0 || Place.Reserve >= Gun.Reserve))
+	if (Place.Id == Id && (Gun.Reserve < 0 ? Place.Reserve < 0 || From->Reserve >= 0 && Place.Mag + Place.Reserve >= 45 : Place.Reserve >= Gun.Reserve))
 	{
 		Tell(Gun.Reserve < 0 ? TEXT("Такое оружие уже есть") : TEXT("Патронов уже полный запас"));
 		return false;
@@ -489,11 +599,31 @@ void ABKHero::ClientGot_Implementation(EBKItem Item, int32 InMag, int32 InReserv
 		BKAsset::Play2D(this, TEXT("Equip"), 0.6f, 1.12f);
 		return;
 	}
+	if (FBKBlade::Is(Item))
+	{
+		if (Blade.Id >= 0)
+		{
+			PutDown(FBKBlade::Item(Blade.Id), Blade.Mag, 0, false);
+		}
+		const int32 Kind = FBKBlade::Of(Item);
+		Blade = FSlot{ Kind, InMag > 0 ? InMag : FBKBlade::Get(Kind).Uses, 0 };
+		if (Held == 4 || !GetGun())
+		{
+			Hold(4);
+		}
+		return;
+	}
 	const int32 Id = static_cast<int32>(Item);
 	const FBKGun& Gun = FBKGun::Get(Id);
 	FSlot& Place = Guns[Gun.Slot];
 	const int32 Mag = InMag >= 0 ? InMag : Gun.Mag;
-	const int32 Reserve = Gun.Reserve < 0 ? -1 : InReserve >= 0 ? InReserve : Gun.Reserve / 2;
+	const int32 Reserve = InReserve >= 0 ? InReserve : Gun.Reserve < 0 ? -1 : Gun.Reserve / 2;
+	if (Place.Id == Id && Gun.Reserve < 0 && Reserve >= 0)
+	{
+		Place.Reserve += Mag + Reserve;		// a pistol with counted rounds
+		BKAsset::Play2D(this, TEXT("Ammo"), 0.7f);
+		return;
+	}
 	if (Place.Id == Id && Gun.Reserve >= 0)
 	{
 		Place.Reserve = FMath::Min(Gun.Reserve, Place.Reserve + Mag + Reserve);
@@ -570,7 +700,191 @@ void ABKHero::ServerShove_Implementation(FVector_NetQuantizeNormal Look)
 	}
 }
 
-/** Movements that the others have to see: 0 reload, 1 reload of a pistol, 2 pain */
+// ---------------------------------------------------------------- Blows
+
+/** Who is under the blow. The own machine sees it first, the host counts the harm */
+void ABKHero::Blow()
+{
+	const ABKDirector* Director = ABKDirector::Get(this);
+	if (!Director || Blade.Id < 0)
+	{
+		return;
+	}
+	const FBKBlade& Spec = FBKBlade::Get(Blade.Id);
+	const FVector Eye = GetFirstPersonCameraComponent()->GetComponentLocation();
+	const FVector Look = GetControlRotation().Vector();
+	struct FNear { ABKInfected* Who; float Score; FVector At; bool bHead; };
+	TArray<FNear> All;
+	for (ABKInfected* It : Director->GetInfected())
+	{
+		if (!IsValid(It) || It->IsDead())
+		{
+			continue;
+		}
+		// the nearest point of the body to the line of the eyes
+		const float Low = It->IsLying() ? -78.0f : -62.0f, High = It->IsLying() ? -60.0f : 78.0f;
+		FVector A, B;
+		FMath::SegmentDistToSegmentSafe(Eye, Eye + Look * Spec.Reach, It->GetActorLocation() + FVector(0, 0, Low), It->GetActorLocation() + FVector(0, 0, High), A, B);
+		const float Far = static_cast<float>(FVector::Dist(Eye, B)), Aside = static_cast<float>(FVector::Dist(A, B));
+		const float Wide = Spec.Many > 1 ? 82.0f : 58.0f;
+		if (Far > Spec.Reach + 42.0f || Aside > Wide)
+		{
+			continue;
+		}
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(BKBlow), false, this);
+		Params.AddIgnoredActor(It);
+		if (GetWorld()->LineTraceTestByChannel(Eye, It->GetActorLocation() + FVector(0, 0, 30), ECC_Visibility, Params))
+		{
+			continue;
+		}
+		const FVector Flat = (It->GetActorLocation() - Eye).GetSafeNormal2D();
+		const float Part = static_cast<float>(FVector::DotProduct(Look.GetSafeNormal2D(), Flat));
+		const double Aim = Eye.Z + Look.Z * Far - It->GetActorLocation().Z;
+		All.Add({ It, Aside + Far * 0.25f - Part * 30.0f, B, Aim > 46.0 && Aside < 34.0f });
+	}
+	All.Sort([](const FNear& A, const FNear& B) { return A.Score < B.Score; });
+	TArray<FBKHit> Hits;
+	for (int32 i = 0; i < FMath::Min(All.Num(), Spec.Many); ++i)
+	{
+		FBKHit Hit;
+		Hit.Who = All[i].Who;
+		Hit.bHead = All[i].bHead;
+		Hit.Damage = Spec.Damage * (i ? 0.6f : 1.0f) * (bSlow ? 1.3f : 1.0f);
+		Hit.Way = (All[i].Who->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+		Hits.Add(Hit);
+		if (ABKFx* Fx = ABKFx::Get(this))
+		{
+			Fx->Impact(FMath::Lerp(All[i].At, Eye + Look * 60.0f, 0.2), -Look, true);
+		}
+	}
+	if (Hits.Num())
+	{
+		ServerSwing(Hits, static_cast<uint8>(Blade.Id));
+		HitMark = 0.2f;
+		bHitKill = false;
+		bHitHead = Hits[0].bHead;
+		BKAsset::Play2D(this, Spec.Kind == 0 ? TEXT("Cut") : Spec.Kind == 2 ? TEXT("Clang") : Spec.Kind == 3 ? TEXT("Bottle") : TEXT("Bonk"), 0.95f, FMath::FRandRange(0.93f, 1.08f));
+		Shake(0.35f + Spec.Force * 0.0011f);
+		RecoilSpeed += FVector(-90.0f, 0.0f, 0.0f);
+		Wear(1);
+		return;
+	}
+	// a shop window, a wall, a table
+	const FVector End = Eye + Look * (Spec.Reach + 15.0f);
+	FHitResult Wall;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BKBlow), true, this);
+	Params.bReturnFaceIndex = true;
+	const bool bWall = GetWorld()->LineTraceSingleByChannel(Wall, Eye, End, ECC_Visibility, Params);
+	if (ABKBreak* City = ABKBreak::Get(this))
+	{
+		FBKFind Thing;
+		if (City->Find(Eye, bWall ? FVector(Wall.ImpactPoint) + Look * (ABKBreak::Ghost(Wall) ? 60.0f : 3.0f) : End, Thing))
+		{
+			Thing.Strike.Force = static_cast<uint8>(FMath::Clamp(Spec.Damage * 1.6f, 30.0f, 230.0f));
+			ServerStrikes({ Thing.Strike });
+			Wear(Spec.Kind == 3 ? 1 : FMath::RandBool() ? 1 : 0);
+			return;
+		}
+		if (bWall)
+		{
+			if (ABKFx* Fx = ABKFx::Get(this))
+			{
+				Fx->Struck(Wall.ImpactPoint, Wall.ImpactNormal, ABKBreak::Stuff(Wall), 0.5f);
+			}
+			BKAsset::Play2D(this, Spec.Kind == 3 ? TEXT("Bottle") : Spec.Kind == 1 ? TEXT("HitWoodB") : TEXT("Clang"), 0.55f, FMath::FRandRange(0.9f, 1.15f));
+			RecoilSpeed += FVector(-130.0f, 0.0f, 0.0f);
+			Shake(0.3f);
+			if (Spec.Kind == 3)
+			{
+				Wear(1);
+			}
+		}
+	}
+}
+
+void ABKHero::ServerSwing_Implementation(const TArray<FBKHit>& Hits, uint8 BladeId)
+{
+	const FBKBlade& Spec = FBKBlade::Get(BladeId);
+	bool bKill = false;
+	for (int32 i = 0; i < FMath::Min(Hits.Num(), 4); ++i)
+	{
+		const FBKHit& It = Hits[i];
+		if (!IsValid(It.Who) || It.Who->IsDead() || FVector::Dist(It.Who->GetActorLocation(), GetActorLocation()) > Spec.Reach + 190.0f)
+		{
+			continue;
+		}
+		// he did not hear anybody: one blow is enough
+		const bool bQuiet = !It.Who->IsHunting();
+		It.Who->Wound(FMath::Clamp(It.Damage, 0.0f, 160.0f) * (bQuiet ? 3.0f : 1.0f), It.Way, It.bHead, this);
+		if (It.Who->IsDead())
+		{
+			bKill = true;
+		}
+		else
+		{
+			It.Who->Knock(FVector(It.Way) * Spec.Force + FVector(0, 0, Spec.Force * 0.18f), Spec.Force > 400.0f ? 1.0f : 0.55f, 0.0f, this);
+		}
+	}
+	if (bKill)
+	{
+		ClientKill();
+	}
+	if (ABKDirector* Director = ABKDirector::Get(this))
+	{
+		Director->AlertAround(GetActorLocation(), Spec.Kind == 2 ? 900.0f : 520.0f);
+	}
+}
+
+/** White powder in the eyes: they see nothing and choke */
+void ABKHero::ServerFoam_Implementation(FVector_NetQuantizeNormal Look)
+{
+	MulticastFoam(Look);
+	const ABKDirector* Director = ABKDirector::Get(this);
+	if (!Director)
+	{
+		return;
+	}
+	const TArray<ABKInfected*> Copy = Director->GetInfected();
+	for (ABKInfected* It : Copy)
+	{
+		if (!IsValid(It) || It->IsDead())
+		{
+			continue;
+		}
+		const FVector Way = It->GetActorLocation() - GetActorLocation();
+		if (Way.Size() < 460.0f && FVector::DotProduct(Way.GetSafeNormal(), FVector(Look)) > 0.72f)
+		{
+			It->Knock(Way.GetSafeNormal2D() * 90.0f, 2.2f, 0.0f, this);
+		}
+	}
+}
+
+void ABKHero::MulticastFoam_Implementation(FVector_NetQuantizeNormal Look)
+{
+	if (!IsLocallyControlled())
+	{
+		if (ABKFx* Fx = ABKFx::Get(this))
+		{
+			for (int32 i = 1; i < 4; ++i)
+			{
+				Fx->Puff(GetActorLocation() + FVector(0, 0, 30) + FVector(Look) * 90.0f * i, FLinearColor(0.9f, 0.92f, 0.94f, 0.35f), 22.0f, 120.0f, 1.4f, FVector(Look) * 190.0f);
+			}
+		}
+		BKAsset::Play(this, TEXT("Foam"), GetActorLocation(), 0.7f, 1.0f, 2200.0f);
+	}
+}
+
+void ABKHero::ServerToss_Implementation(uint8 BladeId, int32 Uses, FVector_NetQuantize At, FVector_NetQuantize Velocity)
+{
+	const FTransform Spot(FRotator(0.0f, FVector(Velocity).Rotation().Yaw + 90.0f, 0.0f), At);
+	if (ABKThrown* New = GetWorld()->SpawnActorDeferred<ABKThrown>(ABKThrown::StaticClass(), Spot, this, this, ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
+	{
+		New->Launch(BladeId, FMath::Clamp(Uses, 1, 99), Velocity);
+		New->FinishSpawning(Spot);
+	}
+}
+
+/** Movements that the others have to see: 0 reload, 1 reload of a pistol, 2 pain, 3 a blow */
 void ABKHero::ServerAct_Implementation(uint8 What)
 {
 	MulticastAct(What);
@@ -583,7 +897,16 @@ void ABKHero::MulticastAct_Implementation(uint8 What)
 	{
 		return;
 	}
-	if (What < 2)
+	if (What == 3)
+	{
+		if (!IsLocallyControlled())
+		{
+			static const TCHAR* const Blows[3] = { TEXT("Unarmed/Attack/MM_Attack_01"), TEXT("Unarmed/Attack/MM_Attack_02"), TEXT("Unarmed/Attack/MM_Attack_03") };
+			Body->Play(Blows[FMath::RandRange(0, 2)], 1.45f, true, false, 0.0f, 0.08f);
+			BKAsset::Play(this, TEXT("Swing"), GetActorLocation(), 0.5f, FMath::FRandRange(0.9f, 1.1f), 1500.0f);
+		}
+	}
+	else if (What < 2)
 	{
 		Body->Load(What ? 1.5f : 2.2f);
 		if (!IsLocallyControlled())
@@ -615,6 +938,32 @@ void ABKHero::Trigger(bool bPressed)
 			Begin(EDo::Heal, 2.6f);
 			BKAsset::Play2D(this, TEXT("Bandage"), 0.8f);
 		}
+		return;
+	}
+	if (Held == 4)
+	{
+		if (Doing != EDo::Nothing && !(Doing == EDo::Equip && DoTime > DoLength * 0.6f))
+		{
+			return;
+		}
+		if (Blade.Id < 0)
+		{
+			if (bPressed)
+			{
+				Shove();	// bare hands
+			}
+			return;
+		}
+		if (Stamina < 0.05f)
+		{
+			return;
+		}
+		++Swings;
+		const FBKBlade& Spec = FBKBlade::Get(Blade.Id);
+		Begin(EDo::Swing, Spec.Time * (Stamina < 0.25f ? 1.35f : 1.0f));
+		Stamina = FMath::Max(0.0f, Stamina - 0.035f - Spec.Time * 0.045f);
+		BKAsset::Play2D(this, TEXT("Swing"), 0.7f, FMath::FRandRange(0.92f, 1.08f) * (Spec.Time > 0.7f ? 0.82f : 1.0f));
+		ServerAct(3);
 		return;
 	}
 	const FBKGun* Gun = GetGun();
@@ -1063,6 +1412,7 @@ void ABKHero::Tell(const FString& InText)
 
 void ABKHero::Board(ABKCar* InCar, int32 InSeat)
 {
+	TakePhone(false);
 	Car = InCar;
 	Seat = InSeat;
 	Doing = EDo::Nothing;
@@ -1354,7 +1704,7 @@ bool ABKHero::IsBusy() const
 		return Show.bAway;
 	}
 	const ABKDirector* Director = ABKDirector::Get(this);
-	return Director && Director->Screen != EBKScreen::None;
+	return Director && (Director->Screen != EBKScreen::None || Director->bScene);
 }
 
 /** The mouse turns the head */
@@ -1378,6 +1728,10 @@ void ABKHero::SetFly(bool bOn)
 	if (bOn == bFly || !IsUp() || Metro.IsValid() || Car.IsValid())
 	{
 		return;
+	}
+	if (bOn)
+	{
+		TakePhone(false);
 	}
 	bFly = bOn;
 	Show.bFly = bOn;
@@ -1487,8 +1841,20 @@ void ABKHero::OnRep_Show()
 	{
 		Path = TEXT("/Game/Birkun/Weapons/SM_WPN_Medkit");
 	}
+	else if (Show.Item == 102)
+	{
+		Path = TEXT("/Game/Birkun/Army/SM_AR_Phone");
+	}
+	else if (Show.Item >= 110 && Show.Item < 110 + FBKBlade::Num)
+	{
+		Path = FBKBlade::Get(Show.Item - 110).Path();
+	}
 	BodyModel->SetStaticMesh(Path.IsEmpty() ? nullptr : BKAsset::Mesh(Path));
 	FBKGun::Seat(BodyModel, Show.Item < FBKGun::Num ? &FBKGun::Get(Show.Item) : nullptr);
+	if (Show.Item == 102)
+	{
+		SeatPhone(BodyModel, 1.0f);
+	}
 	Torch->SetVisibility(Show.bTorch);
 	GetCharacterMovement()->MaxWalkSpeed = Show.Pace;
 	SetActorHiddenInGame(Show.bFly);
@@ -1764,12 +2130,76 @@ void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 	{
 		UnCrouch();
 	}
+	if (PC->WasInputKeyJustPressed(EKeys::Tab))
+	{
+		TakePhone(!bPhone);
+	}
+	if (bPhone && !IsUp())
+	{
+		TakePhone(false);
+	}
+	if (bPhone)
+	{
+		bWantAim = false;
+		PhoneKeys(PC);
+		for (const FKey& It : { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Q, EKeys::V, EKeys::R })
+		{
+			if (PC->WasInputKeyJustPressed(It))
+			{
+				TakePhone(false);
+				break;
+			}
+		}
+		if (bPhone)
+		{
+			LookFor(PC);
+			return;
+		}
+	}
 	bWantAim = PC->IsInputKeyDown(EKeys::RightMouseButton) || CVarAim.GetValueOnGameThread() > 0;
 
 	if (PC->WasInputKeyJustPressed(EKeys::One)) { Hold(0); }
 	if (PC->WasInputKeyJustPressed(EKeys::Two)) { Hold(1); }
 	if (PC->WasInputKeyJustPressed(EKeys::Three)) { Hold(2); }
 	if (PC->WasInputKeyJustPressed(EKeys::Four)) { Hold(3); }
+	if (PC->WasInputKeyJustPressed(EKeys::Five)) { Hold(4); }
+	if (Held == 4)
+	{
+		bWantAim = false;
+		if (Blade.Id == FBKBlade::Of(EBKItem::Extinguisher) && PC->IsInputKeyDown(EKeys::RightMouseButton) && (Doing == EDo::Nothing || Doing == EDo::Spray))
+		{
+			if (Doing == EDo::Nothing)
+			{
+				Begin(EDo::Spray, 0.35f);
+			}
+			DoTime = FMath::Min(DoTime, DoLength * 0.5f);
+			const double Clock = GetWorld()->GetTimeSeconds();
+			const FVector Way = GetControlRotation().Vector();
+			if (Clock > NextPuff)
+			{
+				NextPuff = Clock + 0.05;
+				if (ABKFx* Fx = ABKFx::Get(this))
+				{
+					const FVector Nose = GetFirstPersonCameraComponent()->GetComponentLocation() + GetControlRotation().RotateVector(FVector(62, 12, -14));
+					Fx->Puff(Nose, FLinearColor(0.92f, 0.94f, 0.96f, 0.42f), 7.0f, 150.0f, 1.1f, FMath::VRandCone(Way, 0.14f) * FMath::FRandRange(420.0f, 620.0f), 0.0f, 60.0f);
+				}
+			}
+			if (Clock > NextFoam)
+			{
+				NextFoam = Clock + 0.3;
+				ServerFoam(Way);
+				BKAsset::Play2D(this, TEXT("Foam"), 0.7f, FMath::FRandRange(0.96f, 1.04f));
+				if (Blade.Mag > 1)
+				{
+					Wear(1);
+				}
+			}
+		}
+		else if (Blade.Id >= 0 && Blade.Id != FBKBlade::Of(EBKItem::Extinguisher) && PC->WasInputKeyJustPressed(EKeys::RightMouseButton) && Doing == EDo::Nothing)
+		{
+			Begin(EDo::Toss, 0.55f);
+		}
+	}
 	if (PC->WasInputKeyJustPressed(EKeys::Q)) { Hold(LastHeld); }
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { Cycle(1); }
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { Cycle(-1); }
@@ -1794,7 +2224,12 @@ void ABKHero::Keys(APlayerController* PC, float DeltaSeconds)
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::X) && GetAbilityReady(1) >= 1.0f) { UseEcho(); }
 
-	// what is in front of the hands
+	LookFor(PC);
+}
+
+/** What is in front of the hands */
+void ABKHero::LookFor(const APlayerController* PC)
+{
 	const double Now = RealTime();
 	if (Now >= NextLook)
 	{
@@ -1885,7 +2320,7 @@ void ABKHero::Tick(float DeltaSeconds)
 				Air->bAllowSpatialization = false;
 			}
 		}
-		Hold(0);
+		HoldAny();
 	}
 	if (bSlow && (Now >= SlowUntil || !IsUp()))
 	{
@@ -1932,7 +2367,7 @@ void ABKHero::Tick(float DeltaSeconds)
 
 	// tell the others only what has changed
 	FBKShow New = Show;
-	New.bAim = bWantAim || GetWorld()->GetTimeSeconds() < ShotAt + 0.8;
+	New.bAim = (bWantAim && Held != 4) || GetWorld()->GetTimeSeconds() < ShotAt + 0.8;
 	New.bFly = bFly;
 	New.bAway = bBusy;
 	New.Pace = static_cast<uint16>(GetCharacterMovement()->MaxWalkSpeed / 10.0f) * 10;
@@ -2096,7 +2531,7 @@ void ABKHero::Hands(float DT)
 	{
 		return;
 	}
-	const FBKGun* Gun = GetGun();
+	const FBKGun* Gun = bPhone ? nullptr : GetGun();
 	const float Clock = static_cast<float>(FMath::Fmod(GetWorld()->GetTimeSeconds(), 1000.0));
 
 	// the gun lags behind the eyes a little
@@ -2113,9 +2548,27 @@ void ABKHero::Hands(float DT)
 
 	const bool bPistol = Gun && Gun->IsPistol();
 	const bool bThing = !Gun;
+	const FBKBlade* Tool = !bPhone && Held == 4 && Blade.Id >= 0 ? &FBKBlade::Get(Blade.Id) : nullptr;
+	const bool bHang = Tool && Blade.Id == FBKBlade::Of(EBKItem::Extinguisher);
 	FVector At = bThing ? FVector(40, 13, -19) : bPistol ? FVector(47, 8.5f, -16.5f) : FVector(CVarGunX.GetValueOnGameThread(), CVarGunY.GetValueOnGameThread(), CVarGunZ.GetValueOnGameThread());
 	float Pitch = 0.5f, Yaw = bPistol ? -1.0f : -1.5f, Roll = bPistol ? -2.0f : -1.0f;
+	if (Tool)
+	{
+		// the thing stands in the fist and leans forward and to the middle of the view
+		At = bHang ? FVector(54, 17, -1) : FVector(43, 18, -21);
+		Pitch = -Tool->Lean;
+		Yaw = bHang ? -6.0f : 8.0f;
+		Roll = bHang ? 0.0f : -16.0f;
+	}
 
+	if (bPhone)
+	{
+		// in front of the eyes, a little to the right
+		At = FVector(CVarPhoneX.GetValueOnGameThread(), CVarPhoneY.GetValueOnGameThread(), CVarPhoneZ.GetValueOnGameThread());
+		Pitch = CVarPhoneT.GetValueOnGameThread();
+		Yaw = 0.0f;
+		Roll = 0.0f;
+	}
 	if (Gun)
 	{
 		// the sights come exactly to the line of sight
@@ -2162,7 +2615,7 @@ void ABKHero::Hands(float DT)
 		Roll -= 6.0f * (1.0f - AimAlpha);
 	}
 
-	FVector Guard = Gun ? Gun->Guard : FVector(3.0f, 2.0f, -2.0f);
+	FVector Guard = bPhone ? FVector(30.0f, -45.0f, 5.0f) : Gun ? Gun->Guard : Tool || Held == 4 ? FVector(34.0f, -12.0f, -38.0f) : FVector(3.0f, 2.0f, -2.0f);
 	if (Doing != EDo::Nothing)
 	{
 		DoTime += DT * (bSlow && !bSlowWorld ? 1.45f : 1.0f);
@@ -2235,6 +2688,60 @@ void ABKHero::Hands(float DT)
 			}
 			break;
 		}
+		case EDo::Swing:
+		{
+			if (!Tool)
+			{
+				break;
+			}
+			const bool bStab = Blade.Id == 0 && Swings % 3 == 0;
+			const float Back = Bump(T, 0.0f, 0.26f, 0.46f), Out = Bump(T, 0.26f, 0.50f, 1.0f);
+			if (bStab)
+			{
+				At += FVector(-9.0f, 3.0f, 3.0f) * Back + FVector(27.0f, -11.0f, 6.0f) * Out;
+				Pitch += -34.0f * Out;
+				Roll += 12.0f * Out;
+			}
+			else if (bHang)
+			{
+				At += FVector(-14.0f, 2.0f, 4.0f) * Back + FVector(30.0f, -12.0f, 9.0f) * Out;
+				Pitch += 26.0f * Out;
+			}
+			else
+			{
+				// from the shoulder down across the view, every second time from the other side
+				const float Way = Swings % 2 ? 1.0f : -1.0f;
+				At += FVector(-7.0f, 7.0f * Way + 2.0f, 15.0f) * Back + FVector(17.0f, -19.0f * Way - 3.0f, -3.0f) * Out;
+				Pitch += (34.0f + Tool->Lean) * Back - 58.0f * Out;
+				Yaw += 24.0f * Way * Back - 46.0f * Way * Out;
+				Roll += -18.0f * Way * Back + 62.0f * Way * Out;
+			}
+			RecoilAngle.X += (Back * 5.0f - Out * 11.0f) * DT;
+			if (T >= 0.40f && !bDoHalf)
+			{
+				bDoHalf = true;
+				Blow();
+			}
+			break;
+		}
+		case EDo::Toss:
+		{
+			const float Back = Bump(T, 0.0f, 0.36f, 0.52f), Out = Part(T, 0.36f, 0.56f);
+			At += FVector(-16.0f, 6.0f, 16.0f) * Back + FVector(34.0f, -8.0f, -6.0f) * Out;
+			Pitch += 46.0f * Back - 40.0f * Out;
+			if (T >= 0.5f && !bDoHalf && Blade.Id >= 0)
+			{
+				bDoHalf = true;
+				HandModel->SetVisibility(false);
+				ServerToss(static_cast<uint8>(Blade.Id), Blade.Mag, GetFirstPersonCameraComponent()->GetComponentLocation() + Look.Vector() * 55.0f, Look.Vector() * 1500.0f + FVector(0, 0, 210) + GetVelocity() * 0.6f);
+				BKAsset::Play2D(this, TEXT("Swing"), 0.7f, 0.85f);
+				Blade = FSlot();
+			}
+			break;
+		}
+		case EDo::Spray:
+			At += FVector(5.0f, -3.0f, 4.0f + FMath::Sin(DoTime * 60.0f) * 0.25f);
+			break;
 		case EDo::Heal:
 			At = FVector(42.0f, 2.0f, -15.0f) + FVector(0.0f, FMath::Sin(DoTime * 7.0f) * 2.0f, FMath::Sin(DoTime * 9.0f) * 1.2f);
 			Guard += FVector(0.0f, 3.0f + FMath::Cos(DoTime * 7.0f) * 4.0f, 3.0f);
@@ -2255,7 +2762,11 @@ void ABKHero::Hands(float DT)
 			}
 			if ((Was == EDo::Heal && Medkits <= 0) || (Was == EDo::Throw && Grenades <= 0))
 			{
-				Hold(Guns[0].Id >= 0 ? 0 : 1);
+				HoldAny();
+			}
+			else if (Was == EDo::Toss)
+			{
+				HoldAny();
 			}
 			else if (Was == EDo::Throw)
 			{
@@ -2269,6 +2780,17 @@ void ABKHero::Hands(float DT)
 	Yaw += static_cast<float>(RecoilAngle.Y) * 0.12f * Calm;
 	Roll += static_cast<float>(RecoilAngle.Z) * 0.2f * FMath::Lerp(1.0f, 0.4f, AimAlpha);
 
+	if (Held == 4 && !Tool && !Car.IsValid() && !bPhone)
+	{
+		// bare hands are seen only when they push
+		const bool bPush = Doing == EDo::Shove;
+		if (GetFirstPersonMesh()->IsVisible() != bPush)
+		{
+			GetFirstPersonMesh()->SetVisibility(bPush, true);
+			HandModel->SetVisibility(false);
+			Spark->SetVisibility(false);
+		}
+	}
 	Arms->Rig = EBKRig::Arms;
 	Arms->Stance = bPistol || bThing ? 2 : 1;
 	Arms->ArmsGun = BKHand::Place(At, Pitch, Yaw, Roll);
